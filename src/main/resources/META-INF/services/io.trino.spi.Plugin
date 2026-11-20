@@ -1,2 +1,3 @@
 io.trino.plugin.http.HttpPlugin
 io.trino.plugin.elasticsearch.FsElasticsearchPlugin
+io.trino.plugin.dameng.DamengPlugin

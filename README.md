@@ -1,9 +1,10 @@
 # fs-trino
 
-`fs-trino` 是一个 Trino 插件，内置两个连接器：
+`fs-trino` 是一个 Trino 插件，内置三个连接器：
 
 - `fs_http`：通用 HTTP 数据源，只负责通过 HTTP 调用服务端注册好的 schema、table 和行数据，不感知业务系统的内部表结构、字段映射或数据来源。
 - `fs_elasticsearch`：直连 Elasticsearch，把索引读成表，支持 keyword 等子字段和 nested 对象数组。
+- `fs_dameng`：通过达梦官方 JDBC 驱动直连 DM8，把达梦 schema 和表暴露给 Trino 查询。
 
 ## 技术栈
 
@@ -16,6 +17,7 @@
 
 - `src/main/java/io/trino/plugin/http`：`fs_http` 连接器源码。
 - `src/main/java/io/trino/plugin/elasticsearch`：`fs_elasticsearch` 连接器源码。
+- `src/main/java/io/trino/plugin/dameng`：`fs_dameng` 连接器源码。
 - `src/main/resources/META-INF/services/io.trino.spi.Plugin`：插件 SPI 入口。
 - `build.gradle`：插件构建配置。
 - `settings.gradle`：Gradle 项目配置，`rootProject.name = 'fs-trino'`。
@@ -107,8 +109,8 @@ GRADLE_USER_HOME=/tmp/gradle-home \
 
 构建产物：
 
-- `build/libs/fs-trino-483.jar`：插件 jar，含 `fs_http` 与 vendored 的官方 elasticsearch 实现（+9 个文件的补丁）及两个插件入口。
-- `build/fs-trino-483.zip`：Trino 插件部署包，含插件 jar 及运行期依赖（Elasticsearch rest-client、AWS SDK、guava、guice、airlift 等），解到插件目录即可用。
+- `build/libs/fs-trino-483.jar`：插件 jar，含 `fs_http`、`fs_dameng` 与 vendored 的官方 elasticsearch 实现（+9 个文件的补丁）。
+- `build/fs-trino-483.zip`：Trino 插件部署包，含插件 jar 及运行期依赖（DAMENG JDBC、trino-base-jdbc、Elasticsearch rest-client、AWS SDK、guava、guice、airlift 等），解到插件目录即可用。
 
 编译参数**不要删**：`build.gradle` 里 `compileJava` 带 `-parameters`，和官方 Maven 构建一致。SPI 里大量 `@JsonCreator` 构造器的参数上没有 `@JsonProperty`（例如 `VarcharDecoder.Descriptor(String path)`），Jackson 只能靠 class 文件里的参数名反序列化；少了它，coordinator 发出去的列句柄在 worker 侧构造不出来，查询会以完全不相干的现象失败：
 
@@ -157,6 +159,20 @@ EOF
 SHOW CATALOGS;
 SHOW SCHEMAS FROM fs_bi;
 ```
+
+### 达梦 catalog
+
+BI 数据源标记为“作为OLAP数据源”后，BI 会创建 `connector.name=fs_dameng` 的 catalog。手工配置时格式如下：
+
+```properties
+connector.name=fs_dameng
+connection-url=jdbc:dm://127.0.0.1:5236
+connection-user=SYSDBA
+connection-password=change-me
+```
+
+如需固定默认 schema，可把 URL 写成 `jdbc:dm://127.0.0.1:5236?schema=APP`。Trino 查询语法为
+`"catalog"."schema"."table"`。
 
 ## fs_http catalog 配置项
 
