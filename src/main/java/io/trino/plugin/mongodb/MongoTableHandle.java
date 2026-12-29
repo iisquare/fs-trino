@@ -25,6 +25,8 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 
+import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkState;
 import static java.util.Objects.requireNonNull;
 import static java.util.stream.Collectors.joining;
 
@@ -84,6 +86,10 @@ public record MongoTableHandle(
         requireNonNull(limit, "limit is null");
         sortItems = ImmutableList.copyOf(requireNonNull(sortItems, "sortItems is null"));
         requireNonNull(aggregation, "aggregation is null");
+        checkArgument(sortItems.isEmpty() || limit.isPresent(), "sortItems require a limit");
+        checkArgument(
+                aggregation.isEmpty() || (limit.isEmpty() && sortItems.isEmpty()),
+                "aggregation cannot be combined with a limit or sort");
     }
 
     @Override
@@ -122,6 +128,16 @@ public record MongoTableHandle(
         return aggregation.isPresent();
     }
 
+    /**
+     * A filter submitted after one of these operations was pushed down belongs
+     * after the operation and must remain in Trino. Constraints already stored
+     * in this handle are scan-level filters and are intentionally unaffected.
+     */
+    public boolean hasPostScanOperation()
+    {
+        return limit.isPresent() || hasTopN() || hasAggregation();
+    }
+
     public MongoTableHandle withProjectedColumns(Set<MongoColumnHandle> projectedColumns)
     {
         return new MongoTableHandle(
@@ -137,6 +153,7 @@ public record MongoTableHandle(
 
     public MongoTableHandle withConstraint(TupleDomain<ColumnHandle> constraint)
     {
+        checkState(!hasPostScanOperation(), "constraint cannot be added after a post-scan operation");
         return new MongoTableHandle(
                 schemaTableName,
                 remoteTableName,

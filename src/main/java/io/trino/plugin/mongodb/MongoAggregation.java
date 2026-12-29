@@ -63,7 +63,9 @@ public record MongoAggregation(
                 MongoGroupKey groupKey = groupKeys.get(index);
                 groupId.append(
                         "g" + index,
-                        new Document("$ifNull", Arrays.asList("$" + groupKey.sourceField(), null)));
+                        new Document("$ifNull", Arrays.asList(
+                                MongoValueNormalizer.normalizedValue(groupKey.sourceField(), groupKey.type()),
+                                null)));
             }
             counts.append("_id", groupId);
         }
@@ -115,21 +117,20 @@ public record MongoAggregation(
         if (column.kind() == MongoAggregateColumn.Kind.COUNT_ALL) {
             return new Document("$sum", 1);
         }
+        Document normalized = MongoValueNormalizer.normalizedValue(sourceField.orElseThrow(), column.type());
         return switch (column.kind()) {
             case COUNT -> {
-                yield nonNullCountExpression(sourceField.orElseThrow());
+                yield new Document(
+                        "$sum",
+                        new Document("$cond", List.of(
+                                new Document("$eq", List.of(new Document("$type", normalized), "null")),
+                                0,
+                                1)));
             }
-            case MIN -> new Document("$min", "$" + sourceField.orElseThrow());
-            case MAX -> new Document("$max", "$" + sourceField.orElseThrow());
+            case MIN -> new Document("$min", normalized);
+            case MAX -> new Document("$max", normalized);
             case COUNT_ALL -> throw new IllegalStateException("COUNT_ALL handled above");
         };
-    }
-
-    private static Document nonNullCountExpression(String sourceField)
-    {
-        Document fieldType = new Document("$type", "$" + sourceField);
-        Document isNull = new Document("$in", List.of(fieldType, List.of("null", "missing")));
-        return new Document("$sum", new Document("$cond", List.of(isNull, 0, 1)));
     }
 
 }

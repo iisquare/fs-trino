@@ -73,7 +73,8 @@ public class MongoPageSourceProvider
 
         MongoTableHandle newTableHandle = tableHandle;
 
-        if (!dynamicPredicate.isAll() && tableHandle.limit().isEmpty()) {
+        // PATCH(fs-trino): do not fold result-level dynamic filters into a pushed limit/aggregation.
+        if (!dynamicPredicate.isAll() && !tableHandle.hasPostScanOperation()) {
             TupleDomain<ColumnHandle> newDomain = tableHandle
                     .constraint()
                     .intersect(dynamicPredicate)

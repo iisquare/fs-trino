@@ -13,13 +13,16 @@
  */
 package io.trino.plugin.mongodb;
 
+import io.trino.spi.type.Type;
+
 import static java.util.Objects.requireNonNull;
 
-public record MongoGroupKey(String outputField, String sourceField)
+public record MongoGroupKey(String outputField, String sourceField, Type type)
 {
     public MongoGroupKey
     {
         requireNonNull(outputField, "outputField is null");
         requireNonNull(sourceField, "sourceField is null");
+        requireNonNull(type, "type is null");
     }
 }

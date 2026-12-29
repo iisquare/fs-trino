@@ -16,9 +16,7 @@ package io.trino.plugin.mongodb;
 import com.google.common.collect.ImmutableSet;
 import io.trino.spi.connector.ColumnHandle;
 import io.trino.spi.connector.SortItem;
-import io.trino.spi.type.DecimalType;
 import io.trino.spi.type.Type;
-import io.trino.spi.type.VarcharType;
 import org.bson.Document;
 
 import java.util.ArrayList;
@@ -30,41 +28,25 @@ import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.Set;
 
-import static io.trino.spi.type.BigintType.BIGINT;
-import static io.trino.spi.type.BooleanType.BOOLEAN;
-import static io.trino.spi.type.DateType.DATE;
-import static io.trino.spi.type.IntegerType.INTEGER;
-import static io.trino.spi.type.SmallintType.SMALLINT;
-import static io.trino.spi.type.TimestampType.TIMESTAMP_MILLIS;
-import static io.trino.spi.type.TimestampWithTimeZoneType.TIMESTAMP_TZ_MILLIS;
-import static io.trino.spi.type.TinyintType.TINYINT;
 import static java.util.Objects.requireNonNull;
 
 /**
- * Builds MongoDB queries for TopN pushdown.
+ * Builds MongoDB aggregation pipelines for TopN pushdown.
  * <p>
- * Only types whose BSON comparison agrees with Trino for every supported value
- * are accepted. Unsupported types simply remain ordered by Trino.
+ * Values are normalized before sorting so weak-schema documents use the same
+ * scalar values and null placement as Trino. Unsupported types remain ordered
+ * by Trino.
  */
 final class MongoTopN
 {
+    private static final String NORMALIZED_VALUE_PREFIX = "__fs_mongodb_topn_value_";
     private static final String NULL_MARKER_PREFIX = "__fs_mongodb_topn_null_";
 
     private MongoTopN() {}
 
     static boolean isSupportedType(Type type)
     {
-        return type == BOOLEAN
-                || type == TINYINT
-                || type == SMALLINT
-                || type == INTEGER
-                || type == BIGINT
-                || type instanceof VarcharType
-                || type instanceof DecimalType
-                || type == DATE
-                || type == TIMESTAMP_MILLIS
-                || type == TIMESTAMP_TZ_MILLIS
-                || type instanceof ObjectIdType;
+        return MongoValueNormalizer.supportsOrdering(type);
     }
 
     static Optional<MongoTableHandle> apply(
@@ -99,6 +81,7 @@ final class MongoTopN
             }
             newSortItems.add(new MongoSortItem(
                     field,
+                    column.type(),
                     sortItem.getSortOrder().isAscending(),
                     sortItem.getSortOrder().isNullsFirst()));
         }
@@ -126,20 +109,6 @@ final class MongoTopN
                 handle.aggregation()));
     }
 
-    static boolean usesNativeNullOrdering(List<MongoSortItem> sortItems)
-    {
-        return sortItems.stream().allMatch(MongoSortItem::nativeNullOrderingMatches);
-    }
-
-    static Document buildNativeSort(List<MongoSortItem> sortItems)
-    {
-        Document sort = new Document();
-        for (MongoSortItem item : sortItems) {
-            sort.append(item.field(), item.direction());
-        }
-        return sort;
-    }
-
     static List<Document> buildPipeline(
             Document filter,
             Document projection,
@@ -158,12 +127,24 @@ final class MongoTopN
         }
 
         Set<String> reservedTopLevelFields = reservedTopLevelFields(sortItems, columns);
+        List<String> normalizedValues = new ArrayList<>(sortItems.size());
+        Document normalizedFields = new Document();
+        for (int index = 0; index < sortItems.size(); index++) {
+            MongoSortItem item = sortItems.get(index);
+            String normalizedValue = uniqueFieldName(NORMALIZED_VALUE_PREFIX + index, reservedTopLevelFields);
+            normalizedValues.add(normalizedValue);
+            normalizedFields.append(
+                    normalizedValue,
+                    MongoValueNormalizer.normalizedValue(item.field(), item.type()));
+        }
+        pipeline.add(new Document("$addFields", normalizedFields));
+
         List<String> nullMarkers = new ArrayList<>(sortItems.size());
         Document nullMarkerFields = new Document();
         for (int index = 0; index < sortItems.size(); index++) {
-            String marker = uniqueMarkerName(index, reservedTopLevelFields);
+            String marker = uniqueFieldName(NULL_MARKER_PREFIX + index, reservedTopLevelFields);
             nullMarkers.add(marker);
-            nullMarkerFields.append(marker, nullMarkerExpression(sortItems.get(index).field()));
+            nullMarkerFields.append(marker, nullMarkerExpression(normalizedValues.get(index)));
         }
         pipeline.add(new Document("$addFields", nullMarkerFields));
 
@@ -171,7 +152,7 @@ final class MongoTopN
         for (int index = 0; index < sortItems.size(); index++) {
             MongoSortItem item = sortItems.get(index);
             sort.append(nullMarkers.get(index), item.nullDirection());
-            sort.append(item.field(), item.direction());
+            sort.append(normalizedValues.get(index), item.direction());
         }
         pipeline.add(new Document("$sort", sort));
         pipeline.add(new Document("$limit", limit));
@@ -198,20 +179,20 @@ final class MongoTopN
         return separator < 0 ? path : path.substring(0, separator);
     }
 
-    private static String uniqueMarkerName(int index, Set<String> reservedTopLevelFields)
+    private static String uniqueFieldName(String candidate, Set<String> reservedTopLevelFields)
     {
-        String marker = NULL_MARKER_PREFIX + index;
-        while (reservedTopLevelFields.contains(marker)) {
-            marker += "_";
+        String field = candidate;
+        while (reservedTopLevelFields.contains(field)) {
+            field += "_";
         }
-        return marker;
+        return field;
     }
 
-    private static Document nullMarkerExpression(String field)
+    private static Document nullMarkerExpression(String normalizedField)
     {
-        // Missing and explicit null both decode to Trino NULL and must occupy
-        // the same position in a multi-key sort.
-        Document type = new Document("$type", "$" + field);
+        // Invalid, missing and explicit null values all normalize to SQL NULL and
+        // must occupy the same position in a multi-key sort.
+        Document type = new Document("$type", "$" + normalizedField);
         Document isNull = new Document("$in", List.of(type, List.of("null", "missing")));
         return new Document("$cond", List.of(isNull, 1, 0));
     }

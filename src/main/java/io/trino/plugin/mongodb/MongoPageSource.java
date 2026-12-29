@@ -166,7 +166,9 @@ public class MongoPageSource
 
     private void appendTo(Type type, Object value, BlockBuilder output)
     {
-        if (value == null) {
+        // PATCH(fs-trino): use the same lossless scalar conversions as pushed-down
+        // MongoDB expressions; incompatible BSON values become SQL NULL on both paths.
+        if (value == null || !MongoValueNormalizer.isCompatible(type, value)) {
             output.appendNull();
             return;
         }

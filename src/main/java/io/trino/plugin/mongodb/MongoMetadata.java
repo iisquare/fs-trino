@@ -684,7 +684,7 @@ public class MongoMetadata
                     || !seenGroupingColumns.add(column)) {
                 return Optional.empty();
             }
-            groupKeys.add(new MongoGroupKey(column.getQualifiedName(), column.getQualifiedName()));
+            groupKeys.add(new MongoGroupKey(column.getQualifiedName(), column.getQualifiedName(), column.type()));
             groupingColumns.add(column);
         }
 
@@ -704,6 +704,7 @@ public class MongoMetadata
             String functionName = aggregate.getFunctionName();
             MongoAggregateColumn.Kind kind;
             Optional<String> sourceField = Optional.empty();
+            Type inputType = BIGINT;
             Type outputType = aggregate.getOutputType();
             if ("count".equals(functionName)) {
                 if (!outputType.equals(BIGINT) || aggregate.getArguments().size() > 1) {
@@ -730,7 +731,7 @@ public class MongoMetadata
                     return Optional.empty();
                 }
                 if (kind == MongoAggregateColumn.Kind.COUNT) {
-                    if (!isPushdownSupportedType(column.type())) {
+                    if (!MongoValueNormalizer.supportsCounting(column.type())) {
                         return Optional.empty();
                     }
                 }
@@ -738,6 +739,7 @@ public class MongoMetadata
                     return Optional.empty();
                 }
                 sourceField = Optional.of(column.getQualifiedName());
+                inputType = column.type();
             }
 
             String outputField = "__fs_mongodb_aggregate_" + index;
@@ -751,7 +753,7 @@ public class MongoMetadata
                     false,
                     false,
                     Optional.of("pushed-down aggregate"));
-            aggregateColumns.add(new MongoAggregateColumn(outputField, kind, sourceField));
+            aggregateColumns.add(new MongoAggregateColumn(outputField, kind, sourceField, inputType));
             syntheticColumns.add(syntheticColumn);
             projections.add(new Variable(outputField, outputType));
             resultAssignments.add(new Assignment(outputField, syntheticColumn, outputType));
@@ -780,16 +782,7 @@ public class MongoMetadata
 
     private static boolean isAggregationGroupingSupported(Type type)
     {
-        return type == BOOLEAN
-                || type == TINYINT
-                || type == SMALLINT
-                || type == INTEGER
-                || type == BIGINT
-                || type instanceof VarcharType
-                || type instanceof DecimalType
-                || type instanceof ObjectIdType
-                || type == TIMESTAMP_MILLIS
-                || type == TIMESTAMP_TZ_MILLIS;
+        return MongoValueNormalizer.supportsGrouping(type);
     }
 
     // PATCH(fs-trino): ORDER BY ... LIMIT TopN pushdown
@@ -814,6 +807,9 @@ public class MongoMetadata
     public Optional<ConstraintApplicationResult<ConnectorTableHandle>> applyFilter(ConnectorSession session, ConnectorTableHandle table, Constraint constraint)
     {
         MongoTableHandle handle = (MongoTableHandle) table;
+        if (handle.hasPostScanOperation()) {
+            return Optional.empty();
+        }
 
         TupleDomain<ColumnHandle> oldDomain = handle.constraint();
         TupleDomain<ColumnHandle> newDomain = oldDomain.intersect(constraint.getSummary());

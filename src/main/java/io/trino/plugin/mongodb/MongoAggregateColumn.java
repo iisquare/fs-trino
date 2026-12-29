@@ -13,6 +13,8 @@
  */
 package io.trino.plugin.mongodb;
 
+import io.trino.spi.type.Type;
+
 import java.util.Optional;
 
 import static java.util.Objects.requireNonNull;
@@ -21,19 +23,16 @@ import static java.util.Objects.requireNonNull;
  * One pushed-down scalar aggregate.
  *
  * @param sourceField empty for count(*), otherwise the Mongo field counted by count(column)
+ * @param type input scalar type; BIGINT is used for count(*)
  */
-public record MongoAggregateColumn(String outputField, Kind kind, Optional<String> sourceField)
+public record MongoAggregateColumn(String outputField, Kind kind, Optional<String> sourceField, Type type)
 {
-    public MongoAggregateColumn(String outputField, Optional<String> sourceField)
-    {
-        this(outputField, sourceField.isPresent() ? Kind.COUNT : Kind.COUNT_ALL, sourceField);
-    }
-
     public MongoAggregateColumn
     {
         requireNonNull(outputField, "outputField is null");
         requireNonNull(kind, "kind is null");
         requireNonNull(sourceField, "sourceField is null");
+        requireNonNull(type, "type is null");
         if (kind == Kind.COUNT_ALL && sourceField.isPresent()) {
             throw new IllegalArgumentException("COUNT_ALL must not have a source field");
         }

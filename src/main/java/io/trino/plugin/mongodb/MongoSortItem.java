@@ -13,16 +13,19 @@
  */
 package io.trino.plugin.mongodb;
 
+import io.trino.spi.type.Type;
+
 import static java.util.Objects.requireNonNull;
 
 /**
  * A MongoDB field sort that has an exact Trino ordering equivalent.
  */
-public record MongoSortItem(String field, boolean ascending, boolean nullsFirst)
+public record MongoSortItem(String field, Type type, boolean ascending, boolean nullsFirst)
 {
     public MongoSortItem
     {
         requireNonNull(field, "field is null");
+        requireNonNull(type, "type is null");
         if (field.isEmpty()) {
             throw new IllegalArgumentException("field is empty");
         }
@@ -38,12 +41,4 @@ public record MongoSortItem(String field, boolean ascending, boolean nullsFirst)
         return nullsFirst ? -1 : 1;
     }
 
-    /**
-     * MongoDB's native order places null/missing first for ascending sorts and
-     * last for descending sorts.
-     */
-    public boolean nativeNullOrderingMatches()
-    {
-        return ascending == nullsFirst;
-    }
 }

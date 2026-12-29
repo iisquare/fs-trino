@@ -556,30 +556,9 @@ public class MongoSession
 
         // PATCH(fs-trino): ORDER BY ... LIMIT TopN pushdown
         if (tableHandle.hasTopN()) {
-            if (MongoTopN.usesNativeNullOrdering(tableHandle.sortItems())) {
-                // The native cursor sort can use a MongoDB index and already has
-                // the requested null placement.
-                FindIterable<Document> iterable = collection.find(filter)
-                        .projection(projection)
-                        .collation(SIMPLE_COLLATION)
-                        .sort(MongoTopN.buildNativeSort(tableHandle.sortItems()))
-                        .limit(tableHandle.limit().orElseThrow());
-                if (cursorBatchSize != 0) {
-                    iterable.batchSize(cursorBatchSize);
-                }
-                log.debug(
-                        "Find TopN documents: collection: %s, filter: %s, projection: %s, sort: %s, limit: %s",
-                        tableHandle.schemaTableName(),
-                        filter,
-                        projection,
-                        tableHandle.sortItems(),
-                        tableHandle.limit().orElseThrow());
-                return iterable.iterator();
-            }
-
-            // A computed null marker places missing/null values exactly where
-            // SQL requests them. allowDiskUse avoids MongoDB's 100 MB in-memory
-            // sort cap for large collections.
+            // Compute normalized values and null markers before sorting. Raw BSON
+            // ordering is not sufficient for weak-schema collections. allowDiskUse
+            // avoids MongoDB's 100 MB in-memory sort cap for large collections.
             AggregateIterable<Document> iterable = collection.aggregate(MongoTopN.buildPipeline(
                             filter,
                             projection,

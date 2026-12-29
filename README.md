@@ -191,8 +191,8 @@ LIMIT 100;
 
 下推会同时完成过滤、排序和取前 N 条。Trino 483 的 SPI 只提供 `applyTopN`，所以这里优化的是 `ORDER BY ... LIMIT`；没有 `LIMIT` 的全局 `ORDER BY` 仍由 Trino 完成。
 
-- 当所有排序键都是 `ASC NULLS FIRST` 或 `DESC NULLS LAST` 时，空值位置与 MongoDB 原生排序一致，使用 `find().sort().limit()`，可继续利用合适的 MongoDB 索引。
-- 只要有一个排序键使用其他空值位置，就使用聚合管道为全部排序键计算空值标记，再执行 `$sort`、`$limit`，并允许 MongoDB 使用磁盘排序，避免把 SQL 的空值语义错误地交给原生排序。
+- MongoDB 不强制 BSON 字段类型，直接把原始 BSON 值交给 `find().sort()` 不能保证与 Trino 解码后的值同序。因此 TopN 统一使用聚合管道：先按 Trino 类型验证并计算规范化排序值，再生成空值标记，最后执行 `$sort`、`$limit`。无法无损映射为声明类型、`null` 或缺失字段都按 SQL NULL 处理。
+- 该方案不再假设原生排序可利用索引，但保留了服务端裁剪为前 N 条、减少结果回传的收益；聚合管道启用 `allowDiskUse`，并避开真实字段名，防止计算字段覆盖数据。
 - 支持的类型：`BOOLEAN`、整数类型、`VARCHAR`、`DECIMAL`、`DATE`、`TIMESTAMP`、`TIMESTAMP WITH TIME ZONE`、`FsObjectId`。`REAL`、`DOUBLE`、`TIME`、`CHAR`、数组、ROW、JSON、表达式以及其他不保证排序语义一致的情况自动回退到 Trino。
 - 会话属性 `topn_pushdown_enabled` 默认开启，可在出现兼容性问题或需要 A/B 验证时关闭：
 
@@ -200,7 +200,7 @@ LIMIT 100;
 SET SESSION mongo.topn_pushdown_enabled = false;
 ```
 
-关闭后查询结果不变，只由 Trino 执行 TopN。Trino debug 日志中的 `Find TopN documents` 和 `Aggregate TopN documents` 可用来确认实际走了哪条路径。
+关闭后查询结果不变，只由 Trino 执行 TopN。debug 日志中的 `Aggregate TopN documents` 可确认下推路径。
 
 常用单表聚合也已补齐：
 
@@ -208,10 +208,12 @@ SET SESSION mongo.topn_pushdown_enabled = false;
 - `MIN(column)`、`MAX(column)`，支持与 TopN 相同的安全标量和 `DATE`/时间戳类型。
 - 同一查询中的多个受支持聚合会在一次 MongoDB 聚合中一起计算。
 - 无聚合函数的 `SELECT DISTINCT` 通过 `$group` 下推。
-- 分组键和普通过滤可以同时下推，`null` 与缺失字段按 SQL 语义归为同一 NULL 分组。
+- 分组键和普通过滤可以同时下推。分组键、`COUNT(column)` 和 `MIN/MAX` 都使用与读取器一致的规范化规则，无效 BSON 类型、`null` 与缺失字段按 SQL 语义归为 NULL。
 - 全局聚合在空输入时由 `$facet` 保证返回一行：`COUNT` 为 0，`MIN/MAX` 为 NULL；分组聚合返回零行。
 
 `SUM`、`AVG`、`COUNT(DISTINCT ...)`、聚合 `FILTER`、有序聚合以及 `ROLLUP/CUBE/GROUPING SETS` 自动回退到 Trino。`REAL`、`DOUBLE`、`DATE/TIME` 分组、`CHAR`、数组、ROW 和 JSON 也不下推，避免数值溢出、精度和 BSON 比较语义偏差。
+
+入站谓词会继续下推到 MongoDB，但 Limit、TopN 或聚合已经下推后，后续出现在结果之上的静态/HAVING/动态过滤保留在 Trino，避免把“先截断/分组再过滤”错误改写成“先过滤再截断/分组”。
 
 前缀 `LIKE 'literal%'` 由 Trino 归一化为字符串范围，现有谓词下推会生成 `$gte/$lt`；连接器不再重复生成 `$regex`，包含通配符的复杂模式仍由 Trino 判断。会话属性 `aggregation_pushdown_enabled` 默认开启：
 
