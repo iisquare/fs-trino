@@ -23,7 +23,7 @@ Mongo `_schema` 元数据历史格式保存的是 `ObjectId`。为了便于两�
 
 ## 本地补丁清单
 
-官方文件中有 9 个带 `PATCH(fs-trino)` 标记：
+官方文件中有 10 个带 `PATCH(fs-trino)` 标记：
 
 - `MongoTableHandle.java`：保存 TopN 排序键和单表聚合状态；投影、过滤和 Limit 更新保留这些状态。
 - `MongoMetadata.java`：实现 `applyTopN` 和安全的单表聚合下推，校验类型、方向、聚合函数和分组方式。
@@ -31,6 +31,7 @@ Mongo `_schema` 元数据历史格式保存的是 `ObjectId`。为了便于两�
 - `MongoPageSource.java`：标量读取只接受可无损映射为声明类型、且落在 Trino 值域内的 BSON 值；其他值统一解码为 NULL，与下推表达式保持一致。
 - `MongoPageSourceProvider.java`：动态过滤跳过已经下推 Limit、TopN 或聚合的句柄，防止把结果后过滤改为扫描前过滤。
 - `MongoSessionProperties.java`：增加默认开启的 `topn_pushdown_enabled`、`aggregation_pushdown_enabled` 会话属性。
+- `MongoClientConfig.java`：增加 `mongodb.topn-native-sort-enabled`，配置默认是否信任声明类型并使用索引友好的原生 TopN 排序。
 - `MongoColumnHandle.java`：元数据序列化时保持 `ObjectId` 兼容名称。
 - `ObjectIdType.java`：SQL 类型改为 `FsObjectId`，提供新旧元数据名称映射。
 - `ObjectIdFunctions.java`：函数改为 `fs_*` 名称并绑定 `FsObjectId`。
@@ -43,7 +44,7 @@ Mongo `_schema` 元数据历史格式保存的是 `ObjectId`。为了便于两�
 - `MongoTopN.java`：TopN 合法性判断、查询构造和管道构造。
 - `MongoValueNormalizer.java`：统一定义可无损转换的标量范围、读取兼容检查及 MongoDB 规范化表达式。
 
-其余 28 个官方文件保持逐字节一致。`docs/vendored-mongodb.sha256` 记录未修改文件的实际校验值，以及 9 个已修改文件对应的上游校验值。
+其余 27 个官方文件保持逐字节一致。`docs/vendored-mongodb.sha256` 记录未修改文件的实际校验值，以及 10 个已修改文件对应的上游校验值。
 
 `fs_mongodb` 使用独立 classloader，MongoDB Java 驱动、OpenTelemetry instrumentation、Trino cache 和 Joda-Time 等运行期依赖随 `fs-trino` 部署包分发。
 
@@ -51,8 +52,9 @@ Mongo `_schema` 元数据历史格式保存的是 `ObjectId`。为了便于两�
 
 Trino 483 的连接器 SPI 只有 `applyTopN`，没有独立的 `applySort`。因此只下推 `ORDER BY ... LIMIT`；没有 `LIMIT` 的全局 `ORDER BY` 仍由 Trino 保证。
 
-- 所有 TopN 都使用聚合管道。原始 BSON 值的类型顺序、数值截断和非字符串转 `VARCHAR` 都可能与 Trino 读取后的值不同，因此先计算规范化排序值，再计算 SQL NULL 标记，最后执行 `$sort`、`$limit`。
-- 该方案不假设原生排序可利用索引；它仍裁剪服务端结果为前 N 条。聚合管道启用 `allowDiskUse`，避免大数据集触发 MongoDB 默认 100 MB 内存排序限制。
+- 默认启用索引友好的原生排序。空值位置全部与 MongoDB 原生顺序一致时直接 `find().sort().limit()`；需要不同空值位置但后续排序键仍符合原生顺序时，把首键拆成非 NULL/NULL 两个互斥分支并分别原生排序取 N，再按 SQL 顺序拼接。常规 `ASC NULLS LAST` 和 `DESC NULLS FIRST` 因此仍可利用首键索引。
+- `topn_native_sort_enabled` 默认开启，表示信任 `_schema` 声明类型与实际 BSON 类型一致。集合混用 BSON 类型时关闭该属性，连接器改用严格规范化管道：先验证并计算排序值，再计算 SQL NULL 标记并执行 `$sort`、`$limit`。严格模式不能利用字段索引，但覆盖类型转换和任意多键空值顺序。
+- 原生 `find` 与聚合管道都启用 `allowDiskUse`，避免大数据集触发 MongoDB 默认 100 MB 内存排序限制。
 - 计算字段名会避开投影列和所有排序字段，防止覆盖真实数据。
 
 只有 BSON 比较和 Trino 比较在所有支持值上一致的标量类型才下推：
@@ -66,7 +68,7 @@ Trino 483 的连接器 SPI 只有 `applyTopN`，没有独立的 `applySort`。�
 
 `REAL`、`DOUBLE`、`TIME`、`CHAR`、JSON、数组、ROW、表达式以及同一字段方向冲突都会回退到 Trino。`LIMIT 0` 和超过 `Integer.MAX_VALUE` 的值也不下推。
 
-“支持类型”只表示存在确定的规范化规则，不表示 MongoDB 已经保证物理类型。整数只接受无小数部分且在目标宽度内的 BSON 数值；`DECIMAL` 必须精确落入声明精度/小数位；`VARCHAR` 只接受 BSON 字符串；`DATE` 和时间戳还必须位于 Trino 可安全表示的范围。其余值在普通读取和所有下推管道中都成为 NULL，关闭下推不会改变结果。
+“支持类型”只表示存在确定的规范化规则，不表示 MongoDB 已经保证物理类型。严格模式下，整数只接受无小数部分且在目标宽度内的 BSON 数值；`DECIMAL` 必须精确落入声明精度/小数位；`VARCHAR` 只接受 BSON 字符串；`DATE` 和时间戳还必须位于 Trino 可安全表示的范围。其余值在普通读取和规范化管道中成为 NULL。使用原生快路径前必须确认实际 BSON 类型与声明类型一致。
 
 MongoDB 连接器始终只生成一个 split，因此游标或聚合管道输出的顺序就是全局顺序；只有通过上述校验时才设置 `topNGuaranteed=true`。
 
@@ -98,7 +100,7 @@ Limit、TopN 或聚合一旦完成下推，其表句柄不再接收新的谓词�
 ## 升级 Trino
 
 1. 从目标 Trino tag 取 `plugin/trino-mongodb/src/main/java` 下的全部官方文件替换基线。
-2. 对照本文件的 9 个补丁文件和新增类，适配 SPI、类型系统或 MongoDB Java 驱动的变化。
+2. 对照本文件的 10 个补丁文件和新增类，适配 SPI、类型系统或 MongoDB Java 驱动的变化。
 3. 更新 `build.gradle` 中的 Trino、MongoDB Java 驱动、OpenTelemetry instrumentation 和 Joda-Time 版本。
 4. 重新生成 `docs/vendored-mongodb.sha256`。
 5. 执行 `gradle test`、`gradle build`，并用真实 Trino 同时加载官方 `mongodb` 与 `fs_mongodb`，验证两种 ObjectId 类型、元数据互读、TopN 和聚合下推。
@@ -113,7 +115,7 @@ gradle build
 
 单元测试：
 
-- `MongoTopNTest`：类型白名单、规范化排序值、空值位置、多键顺序、计算字段冲突、TopN 收紧和回退条件。
+- `MongoTopNTest`：类型白名单、原生排序资格、NULL 分区管道、规范化排序值、空值位置、多键顺序、计算字段冲突、TopN 收紧和回退条件。
 - `MongoAggregationTest`：全局空输入默认值、分组键/计数/极值规范化、Count/Min/Max 管道结构。
 - `MongoValueNormalizerTest`：精确整数、Decimal 精度、日期与时间戳边界、错误物理类型的 NULL 语义。
 - `MongoTableHandleTest`：Limit、TopN、聚合之后的过滤屏障。

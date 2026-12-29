@@ -109,6 +109,88 @@ final class MongoTopN
                 handle.aggregation()));
     }
 
+    static boolean usesNativeNullOrdering(List<MongoSortItem> sortItems)
+    {
+        return sortItems.stream().allMatch(MongoSortItem::nativeNullOrderingMatches);
+    }
+
+    static boolean canPartitionNativeNullOrdering(List<MongoSortItem> sortItems)
+    {
+        return !sortItems.isEmpty()
+                && !sortItems.getFirst().nativeNullOrderingMatches()
+                && sortItems.stream().skip(1).allMatch(MongoSortItem::nativeNullOrderingMatches);
+    }
+
+    static Document buildNativeSort(List<MongoSortItem> sortItems)
+    {
+        Document sort = new Document();
+        for (MongoSortItem item : sortItems) {
+            sort.append(item.field(), item.direction());
+        }
+        return sort;
+    }
+
+    /**
+     * Builds two disjoint, index-friendly branches when the leading key needs
+     * nulls on the side opposite MongoDB's native order. The first branch emits
+     * the SQL-leading side, the union branch emits the remainder, and the outer
+     * limit preserves that concatenation order.
+     */
+    static List<Document> buildNativeNullPartitionPipeline(
+            Document filter,
+            Document projection,
+            List<MongoSortItem> sortItems,
+            int limit,
+            String collectionName)
+    {
+        requireNonNull(filter, "filter is null");
+        requireNonNull(projection, "projection is null");
+        requireNonNull(sortItems, "sortItems is null");
+        requireNonNull(collectionName, "collectionName is null");
+        if (!canPartitionNativeNullOrdering(sortItems)) {
+            throw new IllegalArgumentException("sort keys are not eligible for native null partitioning");
+        }
+
+        MongoSortItem leading = sortItems.getFirst();
+        // $ne:null matches existing non-null values (including missing-field
+        // exclusion) and can still drive an index-backed sort in MongoDB.
+        Document nonNull = new Document(leading.field(), new Document("$ne", null));
+        Document isNull = new Document(leading.field(), null);
+        Document sort = buildNativeSort(sortItems);
+
+        // ASC NULLS LAST: non-null rows first. DESC NULLS FIRST: null rows first.
+        Document firstCondition = leading.ascending() ? nonNull : isNull;
+        Document remainingCondition = leading.ascending() ? isNull : nonNull;
+
+        List<Document> branch = new ArrayList<>();
+        branch.add(new Document("$match", combine(filter, firstCondition)));
+        branch.add(new Document("$sort", sort));
+        branch.add(new Document("$limit", limit));
+
+        List<Document> secondBranch = List.of(
+                new Document("$match", combine(filter, remainingCondition)),
+                new Document("$sort", sort),
+                new Document("$limit", limit));
+
+        List<Document> pipeline = new ArrayList<>();
+        pipeline.addAll(branch);
+        pipeline.add(new Document(
+                "$unionWith",
+                new Document("coll", collectionName)
+                        .append("pipeline", secondBranch)));
+        pipeline.add(new Document("$limit", limit));
+        pipeline.add(new Document("$project", projection));
+        return pipeline;
+    }
+
+    private static Document combine(Document filter, Document condition)
+    {
+        if (filter.isEmpty()) {
+            return condition;
+        }
+        return new Document("$and", List.of(filter, condition));
+    }
+
     static List<Document> buildPipeline(
             Document filter,
             Document projection,

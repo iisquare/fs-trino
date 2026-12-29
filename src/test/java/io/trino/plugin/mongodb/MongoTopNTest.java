@@ -68,6 +68,56 @@ class MongoTopNTest
     }
 
     @Test
+    void testNativeSortAndNullPartitionEligibility()
+    {
+        MongoSortItem ascendingNullsFirst = new MongoSortItem("a", BIGINT, true, true);
+        MongoSortItem descendingNullsLast = new MongoSortItem("b", BIGINT, false, false);
+        MongoSortItem ascendingNullsLast = new MongoSortItem("a", BIGINT, true, false);
+        MongoSortItem descendingNullsFirst = new MongoSortItem("b", BIGINT, false, true);
+
+        assertTrue(MongoTopN.usesNativeNullOrdering(List.of(ascendingNullsFirst, descendingNullsLast)));
+        assertFalse(MongoTopN.usesNativeNullOrdering(List.of(ascendingNullsLast)));
+
+        assertTrue(MongoTopN.canPartitionNativeNullOrdering(List.of(ascendingNullsLast)));
+        assertTrue(MongoTopN.canPartitionNativeNullOrdering(List.of(ascendingNullsLast, descendingNullsLast)));
+        assertTrue(MongoTopN.canPartitionNativeNullOrdering(List.of(descendingNullsFirst)));
+        assertFalse(MongoTopN.canPartitionNativeNullOrdering(List.of(ascendingNullsFirst, descendingNullsFirst)));
+    }
+
+    @Test
+    void testNativeNullPartitionPipelineKeepsSqlNullOrderingAndFilter()
+    {
+        List<Document> pipeline = MongoTopN.buildNativeNullPartitionPipeline(
+                new Document("status", "PAID"),
+                new Document("_id", 0).append("name", 1),
+                List.of(new MongoSortItem("updated_time", BIGINT, true, false)),
+                10,
+                "documents");
+
+        assertEquals(6, pipeline.size());
+        assertEquals(
+                new Document("$and", List.of(
+                        new Document("status", "PAID"),
+                        new Document("updated_time", new Document("$ne", null)))),
+                pipeline.get(0).get("$match"));
+        assertEquals(new Document("updated_time", 1), pipeline.get(1).get("$sort"));
+        assertEquals(10, pipeline.get(2).get("$limit"));
+
+        Document union = pipeline.get(3).get("$unionWith", Document.class);
+        assertEquals("documents", union.getString("coll"));
+        List<Document> second = union.getList("pipeline", Document.class);
+        assertEquals(
+                new Document("$and", List.of(
+                        new Document("status", "PAID"),
+                        new Document("updated_time", null))),
+                second.get(0).get("$match"));
+        assertEquals(new Document("updated_time", 1), second.get(1).get("$sort"));
+        assertEquals(10, second.get(2).get("$limit"));
+        assertEquals(10, pipeline.get(4).get("$limit"));
+        assertEquals(new Document("_id", 0).append("name", 1), pipeline.get(5).get("$project"));
+    }
+
+    @Test
     void testPipelineNormalizesValuesAndNullOrderingForEveryKey()
     {
         MongoColumnHandle projected = new MongoColumnHandle(

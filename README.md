@@ -191,8 +191,8 @@ LIMIT 100;
 
 下推会同时完成过滤、排序和取前 N 条。Trino 483 的 SPI 只提供 `applyTopN`，所以这里优化的是 `ORDER BY ... LIMIT`；没有 `LIMIT` 的全局 `ORDER BY` 仍由 Trino 完成。
 
-- MongoDB 不强制 BSON 字段类型，直接把原始 BSON 值交给 `find().sort()` 不能保证与 Trino 解码后的值同序。因此 TopN 统一使用聚合管道：先按 Trino 类型验证并计算规范化排序值，再生成空值标记，最后执行 `$sort`、`$limit`。无法无损映射为声明类型、`null` 或缺失字段都按 SQL NULL 处理。
-- 该方案不再假设原生排序可利用索引，但保留了服务端裁剪为前 N 条、减少结果回传的收益；聚合管道启用 `allowDiskUse`，并避开真实字段名，防止计算字段覆盖数据。
+- 对按声明类型写入的常规集合，默认启用索引友好的原生排序快路径。排序键空值位置与 MongoDB 原生顺序一致时直接执行 `find().sort().limit()`；常见的 `ASC NULLS LAST`、`DESC NULLS FIRST` 把首排序键拆成互斥的非 NULL/NULL 分支，各分支利用原生索引排序并取前 N 条，再按 SQL 顺序拼接。
+- MongoDB 不强制 BSON 字段类型。若集合混用 BSON 类型，或排序键的后置键需要复杂空值重排，可关闭 `topn_native_sort_enabled`，回退到严格规范化管道：先验证并计算排序值、生成空值标记，再执行 `$sort`、`$limit`。严格模式无法利用字段索引，但能保证混合类型数据与 Trino 解码结果一致。
 - 支持的类型：`BOOLEAN`、整数类型、`VARCHAR`、`DECIMAL`、`DATE`、`TIMESTAMP`、`TIMESTAMP WITH TIME ZONE`、`FsObjectId`。`REAL`、`DOUBLE`、`TIME`、`CHAR`、数组、ROW、JSON、表达式以及其他不保证排序语义一致的情况自动回退到 Trino。
 - 会话属性 `topn_pushdown_enabled` 默认开启，可在出现兼容性问题或需要 A/B 验证时关闭：
 
@@ -200,7 +200,13 @@ LIMIT 100;
 SET SESSION mongo.topn_pushdown_enabled = false;
 ```
 
-关闭后查询结果不变，只由 Trino 执行 TopN。debug 日志中的 `Aggregate TopN documents` 可确认下推路径。
+原生排序依赖声明类型与实际 BSON 类型一致；混合类型集合应关闭快路径：
+
+```sql
+SET SESSION mongo.topn_native_sort_enabled = false;
+```
+
+关闭 `topn_pushdown_enabled` 后查询结果不变，只由 Trino 执行 TopN。debug 日志中的 `Find native TopN documents`、`Aggregate partitioned native TopN documents` 和 `Aggregate TopN documents` 可区分实际路径。
 
 常用单表聚合也已补齐：
 

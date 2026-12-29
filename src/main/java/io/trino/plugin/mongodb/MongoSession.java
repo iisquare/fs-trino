@@ -528,7 +528,10 @@ public class MongoSession
         return result.getDeletedCount();
     }
 
-    public MongoCursor<Document> execute(MongoTableHandle tableHandle, List<MongoColumnHandle> columns)
+    public MongoCursor<Document> execute(
+            MongoTableHandle tableHandle,
+            List<MongoColumnHandle> columns,
+            boolean nativeTopNSortEnabled)
     {
         Set<MongoColumnHandle> projectedColumns = tableHandle.projectedColumns();
         checkArgument(projectedColumns.isEmpty() || projectedColumns.containsAll(columns), "projectedColumns must be empty or equal to columns");
@@ -556,14 +559,58 @@ public class MongoSession
 
         // PATCH(fs-trino): ORDER BY ... LIMIT TopN pushdown
         if (tableHandle.hasTopN()) {
+            List<MongoSortItem> sortItems = tableHandle.sortItems();
+            int limit = tableHandle.limit().orElseThrow();
+            if (nativeTopNSortEnabled && MongoTopN.usesNativeNullOrdering(sortItems)) {
+                FindIterable<Document> iterable = collection.find(filter)
+                        .projection(projection)
+                        .collation(SIMPLE_COLLATION)
+                        .sort(MongoTopN.buildNativeSort(sortItems))
+                        .allowDiskUse(true)
+                        .limit(limit);
+                if (cursorBatchSize != 0) {
+                    iterable.batchSize(cursorBatchSize);
+                }
+                log.debug(
+                        "Find native TopN documents: collection: %s, filter: %s, projection: %s, sort: %s, limit: %s",
+                        tableHandle.schemaTableName(),
+                        filter,
+                        projection,
+                        sortItems,
+                        limit);
+                return iterable.iterator();
+            }
+
+            if (nativeTopNSortEnabled && MongoTopN.canPartitionNativeNullOrdering(sortItems)) {
+                AggregateIterable<Document> iterable = collection.aggregate(MongoTopN.buildNativeNullPartitionPipeline(
+                                filter,
+                                projection,
+                                sortItems,
+                                limit,
+                                tableHandle.remoteTableName().collectionName()))
+                        .allowDiskUse(true)
+                        .collation(SIMPLE_COLLATION);
+                if (cursorBatchSize != 0) {
+                    iterable.batchSize(cursorBatchSize);
+                }
+                log.debug(
+                        "Aggregate partitioned native TopN documents: collection: %s, filter: %s, projection: %s, sort: %s, limit: %s",
+                        tableHandle.schemaTableName(),
+                        filter,
+                        projection,
+                        sortItems,
+                        limit);
+                return iterable.iterator();
+            }
+
             // Compute normalized values and null markers before sorting. Raw BSON
             // ordering is not sufficient for weak-schema collections. allowDiskUse
             // avoids MongoDB's 100 MB in-memory sort cap for large collections.
             AggregateIterable<Document> iterable = collection.aggregate(MongoTopN.buildPipeline(
                             filter,
                             projection,
-                            tableHandle.sortItems(),
-                            tableHandle.limit().orElseThrow(),
+                            sortItems,
+                            limit,
                             columns))
                     .allowDiskUse(true)
                     .collation(SIMPLE_COLLATION);
@@ -575,8 +622,8 @@ public class MongoSession
                     tableHandle.schemaTableName(),
                     filter,
                     projection,
-                    tableHandle.sortItems(),
-                    tableHandle.limit().orElseThrow());
+                        sortItems,
+                        limit);
             return iterable.iterator();
         }
 

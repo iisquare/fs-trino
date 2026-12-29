@@ -111,11 +111,12 @@ public class MongoPageSource
             MongoSession mongoSession,
             MongoTableHandle tableHandle,
             List<MongoColumnHandle> columns,
-            String implicitPrefix)
+            String implicitPrefix,
+            boolean nativeTopNSortEnabled)
     {
         this.columns = ImmutableList.copyOf(requireNonNull(columns, "columns is null"));
         this.columnTypes = columns.stream().map(MongoColumnHandle::type).collect(toList());
-        this.cursor = mongoSession.execute(tableHandle, columns);
+        this.cursor = mongoSession.execute(tableHandle, columns, nativeTopNSortEnabled);
         currentDoc = null;
 
         pageBuilder = new PageBuilder(columnTypes);

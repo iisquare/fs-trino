@@ -32,6 +32,7 @@ public final class MongoSessionProperties
     private static final String AGGREGATION_PUSHDOWN_ENABLED = "aggregation_pushdown_enabled";
     // PATCH(fs-trino): allow TopN pushdown to be disabled without changing query semantics
     private static final String TOPN_PUSHDOWN_ENABLED = "topn_pushdown_enabled";
+    private static final String TOPN_NATIVE_SORT_ENABLED = "topn_native_sort_enabled";
     public static final String DYNAMIC_FILTERING_WAIT_TIMEOUT = "dynamic_filtering_wait_timeout";
 
     private final List<PropertyMetadata<?>> sessionProperties;
@@ -49,6 +50,11 @@ public final class MongoSessionProperties
                         TOPN_PUSHDOWN_ENABLED,
                         "Push ORDER BY with LIMIT down to MongoDB when ordering semantics match",
                         true,
+                        false))
+                .add(booleanProperty(
+                        TOPN_NATIVE_SORT_ENABLED,
+                        "Use index-friendly native sort when stored BSON types match the declared column types",
+                        mongoConfig.isTopnNativeSortEnabled(),
                         false))
                 .add(booleanProperty(
                         AGGREGATION_PUSHDOWN_ENABLED,
@@ -77,6 +83,11 @@ public final class MongoSessionProperties
     public static boolean isTopNPushdownEnabled(ConnectorSession session)
     {
         return session.getProperty(TOPN_PUSHDOWN_ENABLED, Boolean.class);
+    }
+
+    public static boolean isTopNNativeSortEnabled(ConnectorSession session)
+    {
+        return session.getProperty(TOPN_NATIVE_SORT_ENABLED, Boolean.class);
     }
 
     public static boolean isAggregationPushdownEnabled(ConnectorSession session)

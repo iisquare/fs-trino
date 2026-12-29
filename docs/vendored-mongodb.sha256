@@ -2,18 +2,18 @@
 # 上游路径: plugin/trino-mongodb/src/main/java/io/trino/plugin/mongodb/<相对路径>
 # 本仓库路径: src/main/java/io/trino/plugin/mongodb/<相对路径>
 # 校验（在仓库根目录执行）: sha256sum -c docs/vendored-mongodb.sha256
-# 下面 9 行是我们打过补丁的文件（与上游不一致），上游 sha256 记录在行内，见 docs/vendored-mongodb.md 的补丁清单。
+# 下面 10 行是我们打过补丁的文件（与上游不一致），上游 sha256 记录在行内，见 docs/vendored-mongodb.md 的补丁清单。
 # PATCHED  upstream-sha256=f290447e0b3b8597bd4cd15457787db39de7f3d0127165eeedd667f1a7dbfae3  MongoTableHandle.java
 # PATCHED  upstream-sha256=11051d233719298066c0aaeaba74c748b09a368cd8fef958318c4d971482c731  MongoMetadata.java
 # PATCHED  upstream-sha256=d0381c889e77c92fffd0fa5863200512c61f927f757f83677f939ecd547c27e8  MongoSession.java
 # PATCHED  upstream-sha256=9b4af29ee456e3b05b07e55af47cdb2a8f71436c6313c5cfe7f140732b94553f  MongoPageSource.java
 # PATCHED  upstream-sha256=131a54f7b4b01bedd22a33230e72465fea389808433c8e7f635176860b96b4cd  MongoPageSourceProvider.java
 # PATCHED  upstream-sha256=04b45a3f5686a90316b3a49de2c68d85642284598f66432609c01b08809b86d5  MongoSessionProperties.java
+# PATCHED  upstream-sha256=ed4370fb1a0cdbc4e130d0636348c6bad24c9b23aec36640057b1b99bfb702de  MongoClientConfig.java
 # PATCHED  upstream-sha256=0e410567accb789a90e0e830c59c79de6d6df54583bba3dd3bd194135831d477  MongoColumnHandle.java
 # PATCHED  upstream-sha256=03a3c3d9f4879fba459549dc7eac1e52d5351649517ca4a43b4f3889c55e7850  ObjectIdType.java
 # PATCHED  upstream-sha256=656a312dd7c75f552eda5d175e482b3f01b3c7331779d6ef4c00c6937a199d62  ObjectIdFunctions.java
 696be12abc6f1480532325600b5e03314c63508c358496805489edfd331c4a0d  src/main/java/io/trino/plugin/mongodb/DefaultMongoMetadataFactory.java
-ed4370fb1a0cdbc4e130d0636348c6bad24c9b23aec36640057b1b99bfb702de  src/main/java/io/trino/plugin/mongodb/MongoClientConfig.java
 3717965031fa523c3db566030d5f9aefb5a4f203eb283c48f5066984bec4ea6a  src/main/java/io/trino/plugin/mongodb/MongoClientModule.java
 1d198b0dfe4b81ecc05b3ffe04a1cf8881f507953db68d53a29f38ae8cb7a5e3  src/main/java/io/trino/plugin/mongodb/MongoClientSettingConfigurator.java
 2214698a410e18c3af429861e1804179da7ea80fb0502c44e381c72aabf074aa  src/main/java/io/trino/plugin/mongodb/MongoConnector.java

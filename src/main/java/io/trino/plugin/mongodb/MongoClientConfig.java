@@ -50,6 +50,8 @@ public class MongoClientConfig
     private String requiredReplicaSetName;
     private String implicitRowFieldPrefix = "_pos";
     private boolean projectionPushDownEnabled = true;
+    // PATCH(fs-trino): choose between index-friendly native TopN and strict BSON normalization
+    private boolean topnNativeSortEnabled = true;
     private boolean allowLocalScheduling;
     private Duration dynamicFilteringWaitTimeout = new Duration(5, SECONDS);
 
@@ -257,6 +259,19 @@ public class MongoClientConfig
     public MongoClientConfig setProjectionPushdownEnabled(boolean projectionPushDownEnabled)
     {
         this.projectionPushDownEnabled = projectionPushDownEnabled;
+        return this;
+    }
+
+    public boolean isTopnNativeSortEnabled()
+    {
+        return topnNativeSortEnabled;
+    }
+
+    @Config("mongodb.topn-native-sort-enabled")
+    @ConfigDescription("Use index-friendly native sort for TopN when declared BSON types are trusted")
+    public MongoClientConfig setTopnNativeSortEnabled(boolean topnNativeSortEnabled)
+    {
+        this.topnNativeSortEnabled = topnNativeSortEnabled;
         return this;
     }
 

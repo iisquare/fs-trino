@@ -41,4 +41,12 @@ public record MongoSortItem(String field, Type type, boolean ascending, boolean 
         return nullsFirst ? -1 : 1;
     }
 
+    /**
+     * MongoDB native order places null/missing first for ascending sorts and
+     * last for descending sorts.
+     */
+    public boolean nativeNullOrderingMatches()
+    {
+        return ascending == nullsFirst;
+    }
 }

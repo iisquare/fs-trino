@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Optional;
 
 import static io.trino.plugin.mongodb.TypeUtils.isPushdownSupportedType;
+import static io.trino.plugin.mongodb.MongoSessionProperties.isTopNNativeSortEnabled;
 import static java.util.Objects.requireNonNull;
 
 public class MongoPageSourceProvider
@@ -87,6 +88,11 @@ public class MongoPageSourceProvider
             return new EmptyPageSource();
         }
 
-        return new MongoPageSource(mongoSession, newTableHandle, handles.build(), implicitPrefix);
+        return new MongoPageSource(
+                mongoSession,
+                newTableHandle,
+                handles.build(),
+                implicitPrefix,
+                isTopNNativeSortEnabled(session));
     }
 }
