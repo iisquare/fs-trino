@@ -1,9 +1,10 @@
 # fs-trino
 
-`fs-trino` 是一个 Trino 插件，内置三个连接器：
+`fs-trino` 是一个 Trino 插件，内置四个连接器：
 
 - `fs_http`：通用 HTTP 数据源，只负责通过 HTTP 调用服务端注册好的 schema、table 和行数据，不感知业务系统的内部表结构、字段映射或数据来源。
 - `fs_elasticsearch`：直连 Elasticsearch，把索引读成表，支持 keyword 等子字段和 nested 对象数组。
+- `fs_mongodb`：基于 Trino 483 官方 MongoDB 连接器，新增 `ORDER BY ... LIMIT` TopN 下推，可与官方 `mongodb` 并行加载。
 - `fs_dameng`：通过达梦官方 JDBC 驱动直连 DM8，把达梦 schema 和表暴露给 Trino 查询。
 
 ## 技术栈
@@ -17,12 +18,14 @@
 
 - `src/main/java/io/trino/plugin/http`：`fs_http` 连接器源码。
 - `src/main/java/io/trino/plugin/elasticsearch`：`fs_elasticsearch` 连接器源码。
+- `src/main/java/io/trino/plugin/mongodb`：`fs_mongodb` 连接器源码，基于官方 483 + TopN 与类型隔离补丁。
 - `src/main/java/io/trino/plugin/dameng`：`fs_dameng` 连接器源码。
 - `src/main/resources/META-INF/services/io.trino.spi.Plugin`：插件 SPI 入口。
 - `build.gradle`：插件构建配置。
 - `settings.gradle`：Gradle 项目配置，`rootProject.name = 'fs-trino'`。
 - `docs/vendored-elasticsearch.md`：vendored 官方源码的补丁清单、与上游同步的步骤。
 - `docs/vendored-elasticsearch.sha256`：未改动的官方文件校验值，`sha256sum -c` 可校验。
+- `docs/vendored-mongodb.md`：MongoDB 补丁、`FsObjectId` 隔离及上游升级说明。
 - `libs/official-es`：**可选**，从官方镜像抽出的官方 `elasticsearch` 连接器 jar，只用于与官方对拍，不参与构建（已在 `.gitignore` 中忽略）。
 
 ## fs_elasticsearch 的实现方式：vendored 官方源码
@@ -109,8 +112,8 @@ GRADLE_USER_HOME=/tmp/gradle-home \
 
 构建产物：
 
-- `build/libs/fs-trino-483.jar`：插件 jar，含 `fs_http`、`fs_dameng` 与 vendored 的官方 elasticsearch 实现（+9 个文件的补丁）。
-- `build/fs-trino-483.zip`：Trino 插件部署包，含插件 jar 及运行期依赖（DAMENG JDBC、trino-base-jdbc、Elasticsearch rest-client、AWS SDK、guava、guice、airlift 等），解到插件目录即可用。
+- `build/libs/fs-trino-483.jar`：插件 jar，含 `fs_http`、`fs_dameng`、vendored 的 `fs_elasticsearch` 与 `fs_mongodb` 实现。
+- `build/fs-trino-483.zip`：Trino 插件部署包，含插件 jar、MongoDB Java 驱动等运行期依赖，直接解压到 `fs-trino` 插件目录即可。
 
 编译参数**不要删**：`build.gradle` 里 `compileJava` 带 `-parameters`，和官方 Maven 构建一致。SPI 里大量 `@JsonCreator` 构造器的参数上没有 `@JsonProperty`（例如 `VarcharDecoder.Descriptor(String path)`），Jackson 只能靠 class 文件里的参数名反序列化；少了它，coordinator 发出去的列句柄在 worker 侧构造不出来，查询会以完全不相干的现象失败：
 
@@ -158,6 +161,62 @@ EOF
 ```sql
 SHOW CATALOGS;
 SHOW SCHEMAS FROM fs_bi;
+```
+
+### MongoDB 并行 catalog 与单表下推
+
+`fs_mongodb` 基于 Trino 483 官方 MongoDB 连接器，与镜像自带的官方 `mongodb` 插件并行加载，不替换官方主 jar。两者使用相同的 `mongodb.*` 配置属性：
+
+```properties
+connector.name=fs_mongodb
+mongodb.connection-url=mongodb://user:password@mongo:27017/
+```
+
+SQL 类型和函数统一使用 `Fs` 前缀，避免与官方全局注册冲突：
+
+- 官方 `mongodb` 使用 `ObjectId`、`objectid()`、`timestamp_objectid()`。
+- `fs_mongodb` 使用 `FsObjectId`、`fs_objectid()`、`fs_timestamp_objectid()`、`fs_objectid_timestamp()`。
+- Mongo `_schema` 仍把该类型保存为 `ObjectId`；`fs_mongodb` 读取时映射为 `FsObjectId`，两个连接器可以读取同一批表。
+- 跨连接器比较 ObjectId 时先转成 `VARCHAR`，例如 `CAST(fs_id AS varchar) = CAST(official_id AS varchar)`。
+
+支持将普通标量字段上的 TopN 查询：
+
+```sql
+SELECT id, amount
+FROM mongo.sales.orders
+WHERE status = 'PAID'
+ORDER BY created_at DESC NULLS LAST, id ASC
+LIMIT 100;
+```
+
+下推会同时完成过滤、排序和取前 N 条。Trino 483 的 SPI 只提供 `applyTopN`，所以这里优化的是 `ORDER BY ... LIMIT`；没有 `LIMIT` 的全局 `ORDER BY` 仍由 Trino 完成。
+
+- 当所有排序键都是 `ASC NULLS FIRST` 或 `DESC NULLS LAST` 时，空值位置与 MongoDB 原生排序一致，使用 `find().sort().limit()`，可继续利用合适的 MongoDB 索引。
+- 只要有一个排序键使用其他空值位置，就使用聚合管道为全部排序键计算空值标记，再执行 `$sort`、`$limit`，并允许 MongoDB 使用磁盘排序，避免把 SQL 的空值语义错误地交给原生排序。
+- 支持的类型：`BOOLEAN`、整数类型、`VARCHAR`、`DECIMAL`、`DATE`、`TIMESTAMP`、`TIMESTAMP WITH TIME ZONE`、`FsObjectId`。`REAL`、`DOUBLE`、`TIME`、`CHAR`、数组、ROW、JSON、表达式以及其他不保证排序语义一致的情况自动回退到 Trino。
+- 会话属性 `topn_pushdown_enabled` 默认开启，可在出现兼容性问题或需要 A/B 验证时关闭：
+
+```sql
+SET SESSION mongo.topn_pushdown_enabled = false;
+```
+
+关闭后查询结果不变，只由 Trino 执行 TopN。Trino debug 日志中的 `Find TopN documents` 和 `Aggregate TopN documents` 可用来确认实际走了哪条路径。
+
+常用单表聚合也已补齐：
+
+- `COUNT(*)`、`COUNT(column)`，支持全局聚合及单个 `GROUP BY` 分组集。
+- `MIN(column)`、`MAX(column)`，支持与 TopN 相同的安全标量和 `DATE`/时间戳类型。
+- 同一查询中的多个受支持聚合会在一次 MongoDB 聚合中一起计算。
+- 无聚合函数的 `SELECT DISTINCT` 通过 `$group` 下推。
+- 分组键和普通过滤可以同时下推，`null` 与缺失字段按 SQL 语义归为同一 NULL 分组。
+- 全局聚合在空输入时由 `$facet` 保证返回一行：`COUNT` 为 0，`MIN/MAX` 为 NULL；分组聚合返回零行。
+
+`SUM`、`AVG`、`COUNT(DISTINCT ...)`、聚合 `FILTER`、有序聚合以及 `ROLLUP/CUBE/GROUPING SETS` 自动回退到 Trino。`REAL`、`DOUBLE`、`DATE/TIME` 分组、`CHAR`、数组、ROW 和 JSON 也不下推，避免数值溢出、精度和 BSON 比较语义偏差。
+
+前缀 `LIKE 'literal%'` 由 Trino 归一化为字符串范围，现有谓词下推会生成 `$gte/$lt`；连接器不再重复生成 `$regex`，包含通配符的复杂模式仍由 Trino 判断。会话属性 `aggregation_pushdown_enabled` 默认开启：
+
+```sql
+SET SESSION mongo.aggregation_pushdown_enabled = false;
 ```
 
 ### 达梦 catalog

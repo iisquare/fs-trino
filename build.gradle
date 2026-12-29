@@ -18,6 +18,9 @@ def openTelemetryVersion = '1.64.0'
 def elasticsearchVersion = '9.4.3'
 def awsSdkVersion = '2.47.4'
 def damengJdbcVersion = '8.1.3.140'
+def mongoJavaVersion = '5.9.0'
+def openTelemetryInstrumentationVersion = '2.29.0-alpha'
+def jodaTimeVersion = '2.14.2'
 
 dependencies {
     compileOnly "io.trino:trino-spi:${trinoVersion}"
@@ -61,11 +64,20 @@ dependencies {
     implementation "software.amazon.awssdk:sdk-core:${awsSdkVersion}"
     implementation "software.amazon.awssdk:sts:${awsSdkVersion}"
 
+    // 并行 fs_mongodb 连接器拥有独立的插件 classloader，运行期依赖需要随包分发。
+    implementation "org.mongodb:bson:${mongoJavaVersion}"
+    implementation "org.mongodb:mongodb-driver-core:${mongoJavaVersion}"
+    implementation "org.mongodb:mongodb-driver-sync:${mongoJavaVersion}"
+    implementation "io.opentelemetry.instrumentation:opentelemetry-mongo-3.1:${openTelemetryInstrumentationVersion}"
+    implementation "io.trino:trino-cache:${trinoVersion}"
+    implementation "joda-time:joda-time:${jodaTimeVersion}"
+
     // 达梦官方 JDBC 驱动（DM8 / DmJdbcDriver18，Maven Central）
     implementation "com.dameng:DmJdbcDriver18:${damengJdbcVersion}"
 
     testImplementation "io.trino:trino-spi:${trinoVersion}"
     testImplementation "io.airlift:slice:2.8"
+    testImplementation "org.mongodb:bson:${mongoJavaVersion}"
     testImplementation platform('org.junit:junit-bom:5.11.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'

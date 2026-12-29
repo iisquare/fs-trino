@@ -1,0 +1,42 @@
+# 官方 trino tag 483 的 plugin/trino-mongodb 源码校验值（Apache License 2.0）
+# 上游路径: plugin/trino-mongodb/src/main/java/io/trino/plugin/mongodb/<相对路径>
+# 本仓库路径: src/main/java/io/trino/plugin/mongodb/<相对路径>
+# 校验（在仓库根目录执行）: sha256sum -c docs/vendored-mongodb.sha256
+# 下面 7 行是我们打过补丁的文件（与上游不一致），上游 sha256 记录在行内，见 docs/vendored-mongodb.md 的补丁清单。
+# PATCHED  upstream-sha256=f290447e0b3b8597bd4cd15457787db39de7f3d0127165eeedd667f1a7dbfae3  MongoTableHandle.java
+# PATCHED  upstream-sha256=11051d233719298066c0aaeaba74c748b09a368cd8fef958318c4d971482c731  MongoMetadata.java
+# PATCHED  upstream-sha256=d0381c889e77c92fffd0fa5863200512c61f927f757f83677f939ecd547c27e8  MongoSession.java
+# PATCHED  upstream-sha256=04b45a3f5686a90316b3a49de2c68d85642284598f66432609c01b08809b86d5  MongoSessionProperties.java
+# PATCHED  upstream-sha256=0e410567accb789a90e0e830c59c79de6d6df54583bba3dd3bd194135831d477  MongoColumnHandle.java
+# PATCHED  upstream-sha256=03a3c3d9f4879fba459549dc7eac1e52d5351649517ca4a43b4f3889c55e7850  ObjectIdType.java
+# PATCHED  upstream-sha256=656a312dd7c75f552eda5d175e482b3f01b3c7331779d6ef4c00c6937a199d62  ObjectIdFunctions.java
+696be12abc6f1480532325600b5e03314c63508c358496805489edfd331c4a0d  src/main/java/io/trino/plugin/mongodb/DefaultMongoMetadataFactory.java
+ed4370fb1a0cdbc4e130d0636348c6bad24c9b23aec36640057b1b99bfb702de  src/main/java/io/trino/plugin/mongodb/MongoClientConfig.java
+3717965031fa523c3db566030d5f9aefb5a4f203eb283c48f5066984bec4ea6a  src/main/java/io/trino/plugin/mongodb/MongoClientModule.java
+1d198b0dfe4b81ecc05b3ffe04a1cf8881f507953db68d53a29f38ae8cb7a5e3  src/main/java/io/trino/plugin/mongodb/MongoClientSettingConfigurator.java
+2214698a410e18c3af429861e1804179da7ea80fb0502c44e381c72aabf074aa  src/main/java/io/trino/plugin/mongodb/MongoConnector.java
+0576deef2cfe437da56221666f0eef99ce58d478145045e4c87db7ca4b57034a  src/main/java/io/trino/plugin/mongodb/MongoConnectorFactory.java
+b18389ab693c381a460f6c749b1307d5c44ecadecb944ea9a3b2b0a8b144c9c4  src/main/java/io/trino/plugin/mongodb/MongoErrorCode.java
+75f171a5360fc115e91fef6adc84b6c6e9f15f41323ad0d9ea8f5f465ef42466  src/main/java/io/trino/plugin/mongodb/MongoIndex.java
+f1b8160fca108f14511ea0e5db6646eca42c19efe3de66c822eddac6bbfd4eca  src/main/java/io/trino/plugin/mongodb/MongoInsertTableHandle.java
+10c034221a6876adbd150afbdba6a2f25effcde524f6aa42cbf244d2b5192719  src/main/java/io/trino/plugin/mongodb/MongoMetadataFactory.java
+232cd3e97818059623a80df377832b4f24140889466b7e43d8e1cc9f0ff4d1c9  src/main/java/io/trino/plugin/mongodb/MongoOutputTableHandle.java
+44087c121f8629b52493b089d4040a9414365d05452a10977dfdae371d319ec1  src/main/java/io/trino/plugin/mongodb/MongoPageSink.java
+f7ab0567abb2a0f7d11e15632a66d01e0d13df390e9bd38bb7895500760e449e  src/main/java/io/trino/plugin/mongodb/MongoPageSinkProvider.java
+9b4af29ee456e3b05b07e55af47cdb2a8f71436c6313c5cfe7f140732b94553f  src/main/java/io/trino/plugin/mongodb/MongoPageSource.java
+131a54f7b4b01bedd22a33230e72465fea389808433c8e7f635176860b96b4cd  src/main/java/io/trino/plugin/mongodb/MongoPageSourceProvider.java
+03438e71c303e31a05f3d6b3d357c97c658fc7ed5a1ab405d22acead86f489d5  src/main/java/io/trino/plugin/mongodb/MongoPlugin.java
+aec29a6c9f3e2983a9e9ada6fa3afb2373cee0be09b90d1bb3d68974cc8c04c5  src/main/java/io/trino/plugin/mongodb/MongoServerDetailsProvider.java
+ea6c7b6ab8c168c182ca7161d1da2a6ddfd6f52f7da8772ff425641694f3afed  src/main/java/io/trino/plugin/mongodb/MongoSplit.java
+99b5ff7e7c5e780ec7821a1f1612ef1d6868b70111a194686cda02dac3c59747  src/main/java/io/trino/plugin/mongodb/MongoSplitManager.java
+c0887bb4f49c21c17234aa93111fc0dcede1a683279b534647216ff8dc0354e8  src/main/java/io/trino/plugin/mongodb/MongoTable.java
+27820c15af2986ec9a753a8fed24530ebb705a6c8a5cf3312a0f068a875b13dc  src/main/java/io/trino/plugin/mongodb/MongoTlsConfig.java
+64ee0b965bc5bb44409c9d86a9ff2e0ea645d5df8456bcc27e903c69873c753e  src/main/java/io/trino/plugin/mongodb/MongoTlsModule.java
+8af1004dd760ddd3f64d1b6c0b063a274babcd1bcfdd3937636465bc0339ec8f  src/main/java/io/trino/plugin/mongodb/MongoTransactionHandle.java
+2affb8600a1817df1e7c122e4fe9be88276e74cf8e9bf9b7ab2ad023e990b0ed  src/main/java/io/trino/plugin/mongodb/MongoTransactionManager.java
+bfbc5262d6e1db5947af6918812349474bc609efcd26bbff3934196ac34ead2b  src/main/java/io/trino/plugin/mongodb/ptf/Query.java
+7297ee5c991b5896f40127a8ed985c1be8d00ba474fb9594ac20b554ee095019  src/main/java/io/trino/plugin/mongodb/ReadPreferenceType.java
+8ff305007f1c1a0b90c476e2ac8669ce1b38aa92da4cea23441c2ee6a300ce2f  src/main/java/io/trino/plugin/mongodb/RemoteTableName.java
+ac9abb1a4e3b1241774aeca9d015b1635a32ebfdf2c536e39afa99b03e5f3600  src/main/java/io/trino/plugin/mongodb/SessionBasedMongoServerDetailsProvider.java
+0472323c7e2cfb9dc576e47f300631ded1ec286815ed27240f91dcf8152dd345  src/main/java/io/trino/plugin/mongodb/TypeUtils.java
+39de091a9757fc6ae0f89bb460909af721037337dfa732a3202a53785973db2d  src/main/java/io/trino/plugin/mongodb/WriteConcernType.java
