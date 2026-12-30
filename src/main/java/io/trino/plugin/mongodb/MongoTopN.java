@@ -106,7 +106,8 @@ final class MongoTopN
                 handle.projectedColumns(),
                 OptionalInt.of(Math.toIntExact(topNCount)),
                 List.copyOf(newSortItems),
-                handle.aggregation()));
+                handle.aggregation(),
+                handle.likePredicates()));
     }
 
     static boolean usesNativeNullOrdering(List<MongoSortItem> sortItems)

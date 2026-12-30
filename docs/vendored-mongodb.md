@@ -25,9 +25,9 @@ Mongo `_schema` 元数据历史格式保存的是 `ObjectId`。为了便于两�
 
 官方文件中有 10 个带 `PATCH(fs-trino)` 标记：
 
-- `MongoTableHandle.java`：保存 TopN 排序键和单表聚合状态；投影、过滤和 Limit 更新保留这些状态。
-- `MongoMetadata.java`：实现 `applyTopN` 和安全的单表聚合下推，校验类型、方向、聚合函数和分组方式。
-- `MongoSession.java`：执行 TopN 和聚合管道；同时让 Mongo 元数据兼容官方 `ObjectId` 名称。
+- `MongoTableHandle.java`：保存 TopN 排序键、单表聚合状态和 `LIKE` 正则谓词；投影、过滤、Limit 和 TopN 更新保留这些状态。
+- `MongoMetadata.java`：实现 `applyTopN`、安全的单表聚合下推和 `LIKE` 表达式下推，校验类型、方向、聚合函数、分组方式及模式格式。
+- `MongoSession.java`：把 `LIKE` 正则与 `TupleDomain` 条件合并后用于查询和删除，同时执行 TopN 和聚合管道，并让 Mongo 元数据兼容官方 `ObjectId` 名称。
 - `MongoPageSource.java`：标量读取只接受可无损映射为声明类型、且落在 Trino 值域内的 BSON 值；其他值统一解码为 NULL，与下推表达式保持一致。
 - `MongoPageSourceProvider.java`：动态过滤跳过已经下推 Limit、TopN 或聚合的句柄，防止把结果后过滤改为扫描前过滤。
 - `MongoSessionProperties.java`：增加默认开启的 `topn_pushdown_enabled`、`aggregation_pushdown_enabled` 会话属性。
@@ -42,6 +42,8 @@ Mongo `_schema` 元数据历史格式保存的是 `ObjectId`。为了便于两�
 - `MongoAggregation.java`、`MongoAggregateColumn.java`、`MongoGroupKey.java`：构造全局和分组聚合管道。
 - `MongoSortItem.java`：可序列化的排序键及方向。
 - `MongoTopN.java`：TopN 合法性判断、查询构造和管道构造。
+- `MongoLikePredicate.java`：可序列化的字段正则谓词，以及只匹配标量 BSON 字符串的查询构造。
+- `MongoLikePushdown.java`：把 Trino `LIKE` 调用转换为保留 SQL 通配符、转义和锚定语义的 MongoDB 正则。
 - `MongoValueNormalizer.java`：统一定义可无损转换的标量范围、读取兼容检查及 MongoDB 规范化表达式。
 
 其余 27 个官方文件保持逐字节一致。`docs/vendored-mongodb.sha256` 记录未修改文件的实际校验值，以及 10 个已修改文件对应的上游校验值。
@@ -95,7 +97,11 @@ Limit、TopN 或聚合一旦完成下推，其表句柄不再接收新的谓词�
 - `ROLLUP`、`CUBE`、`GROUPING SETS` 等多个分组集。
 - `REAL`、`DOUBLE`、`DATE`、`TIME`、`CHAR`、数组、ROW、JSON 等不能证明分组语义一致的类型。
 
-前缀 `LIKE 'literal%'` 不再额外生成 Mongo 正则：实测 Trino 483 会先把可下推的模式归一化为字符串范围 `TupleDomain`，官方过滤代码已经生成 `$gte/$lt`。复杂通配符和 `%contains%` 保留在 Trino，避免引入不必要的正则扫描和语义偏差。
+普通过滤继续通过 `TupleDomain` 下推：`=`/`IN`/范围/`BETWEEN`/`<>`/`NOT IN`/空值判断分别生成 `$eq`、`$in`、范围、补集范围和空值判断；多列条件在 MongoDB 中按合取执行。每个列条件同时复用 `MongoValueNormalizer.normalizedValue` 校验 BSON 类型、数值范围、精度和日期边界，使错误类型、缺失字段及越界值与读取器一样解码为 SQL `NULL`。值域不允许 `NULL` 时这些物理值被排除；值域允许 `NULL` 时它们进入匹配，因此 `column IN (...) OR column IS NULL`、`IS NULL` 和 `IS NOT NULL` 在弱类型集合上也与 Trino 一致。原始字段比较仍作为独立条件保留，便于索引规划。跨列 `OR`、`NOT LIKE`、动态模式和其他无法用 `TupleDomain` 等价表示的表达式继续由 Trino 执行。
+
+`VARCHAR` 列上的 `LIKE` 由表达式下推补充处理。转换器用 `%`/`_` 生成包含换行的任意字符匹配，对正则元字符和显式 `ESCAPE` 做字面量转义，并用绝对首尾锚定。生成的条件同时包含普通 `$regex`（便于索引规划）和 `$expr` 类型检查，只有字段本身是 BSON 字符串时才匹配；因此不会把数组中的字符串元素误当成 `VARCHAR` 标量。非 `VARCHAR`、DBRef、数组位置列、动态模式以及无效转义序列继续由 Trino 判断；Trino 483 的匹配器按 UTF-16 code unit 处理非 BMP 字面量并拒绝非 BMP `ESCAPE`，因此这两类模式也保留在 Trino。前缀模式可能同时带有 Trino 归一化出的字符串范围和正则条件，两者语义一致。
+
+删除与读取共用完整过滤器，并为 `deleteMany` 显式指定简单二进制 collation，避免集合默认的大小写不敏感规则影响 `LIKE` 或普通比较。`TupleDomain.none()` 生成恒假 `$expr`，`DELETE ... WHERE FALSE` 不会退化为空过滤器。
 
 ## 升级 Trino
 
@@ -103,7 +109,7 @@ Limit、TopN 或聚合一旦完成下推，其表句柄不再接收新的谓词�
 2. 对照本文件的 10 个补丁文件和新增类，适配 SPI、类型系统或 MongoDB Java 驱动的变化。
 3. 更新 `build.gradle` 中的 Trino、MongoDB Java 驱动、OpenTelemetry instrumentation 和 Joda-Time 版本。
 4. 重新生成 `docs/vendored-mongodb.sha256`。
-5. 执行 `gradle test`、`gradle build`，并用真实 Trino 同时加载官方 `mongodb` 与 `fs_mongodb`，验证两种 ObjectId 类型、元数据互读、TopN 和聚合下推。
+5. 执行 `gradle test`、`gradle build`，并用真实 Trino 同时加载官方 `mongodb` 与 `fs_mongodb`，验证两种 ObjectId 类型、元数据互读、常规谓词/`LIKE`、TopN 和聚合下推。
 
 ## 验证
 
@@ -119,4 +125,6 @@ gradle build
 - `MongoAggregationTest`：全局空输入默认值、分组键/计数/极值规范化、Count/Min/Max 管道结构。
 - `MongoValueNormalizerTest`：精确整数、Decimal 精度、日期与时间戳边界、错误物理类型的 NULL 语义。
 - `MongoTableHandleTest`：Limit、TopN、聚合之后的过滤屏障。
+- `MongoLikePushdownTest`：通配符、换行、Unicode、正则元字符、显式转义、无效模式及下推列限制。
+- `MongoFilterPushdownTest`：`=`、`IN`、`NOT IN`、范围、`BETWEEN`、空值判断、nullable 弱类型校验、恒假空域、多列组合及 `LIKE` 与普通条件合并。
 - `FsObjectIdTypeTest`：唯一 SQL 类型名、函数隔离所依赖的 descriptor，以及官方兼容的元数据名称。

@@ -4,7 +4,7 @@
 
 - `fs_http`：通用 HTTP 数据源，只负责通过 HTTP 调用服务端注册好的 schema、table 和行数据，不感知业务系统的内部表结构、字段映射或数据来源。
 - `fs_elasticsearch`：直连 Elasticsearch，把索引读成表，支持 keyword 等子字段和 nested 对象数组。
-- `fs_mongodb`：基于 Trino 483 官方 MongoDB 连接器，新增 `ORDER BY ... LIMIT` TopN 下推，可与官方 `mongodb` 并行加载。
+- `fs_mongodb`：基于 Trino 483 官方 MongoDB 连接器，新增常规谓词与 `LIKE`、`ORDER BY ... LIMIT` TopN 下推，可与官方 `mongodb` 并行加载。
 - `fs_dameng`：通过达梦官方 JDBC 驱动直连 DM8，把达梦 schema 和表暴露给 Trino 查询。
 
 ## 技术栈
@@ -18,7 +18,7 @@
 
 - `src/main/java/io/trino/plugin/http`：`fs_http` 连接器源码。
 - `src/main/java/io/trino/plugin/elasticsearch`：`fs_elasticsearch` 连接器源码。
-- `src/main/java/io/trino/plugin/mongodb`：`fs_mongodb` 连接器源码，基于官方 483 + TopN 与类型隔离补丁。
+- `src/main/java/io/trino/plugin/mongodb`：`fs_mongodb` 连接器源码，基于官方 483 + 谓词/TopN 与类型隔离补丁。
 - `src/main/java/io/trino/plugin/dameng`：`fs_dameng` 连接器源码。
 - `src/main/resources/META-INF/services/io.trino.spi.Plugin`：插件 SPI 入口。
 - `build.gradle`：插件构建配置。
@@ -221,11 +221,15 @@ SET SESSION mongo.topn_native_sort_enabled = false;
 
 入站谓词会继续下推到 MongoDB，但 Limit、TopN 或聚合已经下推后，后续出现在结果之上的静态/HAVING/动态过滤保留在 Trino，避免把“先截断/分组再过滤”错误改写成“先过滤再截断/分组”。
 
-前缀 `LIKE 'literal%'` 由 Trino 归一化为字符串范围，现有谓词下推会生成 `$gte/$lt`；连接器不再重复生成 `$regex`，包含通配符的复杂模式仍由 Trino 判断。会话属性 `aggregation_pushdown_enabled` 默认开启：
+普通过滤由 Trino 归一化为 `TupleDomain` 后下推到 MongoDB：`=` 生成 `$eq`，`IN` 生成 `$in`，`BETWEEN` 和范围条件生成 `$gte/$gt/$lte/$lt`，`<>`/`NOT IN` 生成补集范围，`IS NULL`/`IS NOT NULL` 生成空值判断；同一列的多个条件会合并，多列条件以 `$and` 组合。为对齐弱 BSON 读取语义，每个条件下推同时复用读取端的规范化校验：错误 BSON 类型、缺失字段和越界值按 SQL `NULL` 处理，nullable 条件会包含这些解码为 `NULL` 的行。常规字段比较仍独立保留，便于 MongoDB 规划索引。跨列 `OR`、`NOT LIKE`、动态模式及其他不能由 Mongo 单列条件等价表达的表达式继续由 Trino 执行；JSON、数组、ROW 等类型以读取器实际映射为准。
+
+`VARCHAR` 标量字段的 `LIKE` 也会下推为 MongoDB `$regex`。`%`、`_` 分别按任意长度和单字符匹配，支持显式 `ESCAPE`、BMP Unicode 字符、换行以及正则元字符字面量；正则使用首尾锚定并同时检查字段本身是 BSON 字符串，避免数组元素或混合物理类型造成误匹配。非 `VARCHAR` 列、DBRef 列、数组位置列、动态模式、非 BMP 模式/转义字符以及无效转义序列保留在 Trino 执行。`LIKE` 可与 `IN`、范围等其他 Mongo 过滤条件在同一查询中使用。会话属性 `aggregation_pushdown_enabled` 默认开启：
 
 ```sql
 SET SESSION mongo.aggregation_pushdown_enabled = false;
 ```
+
+`DELETE` 使用与查询相同的完整过滤条件（包括 `LIKE`、常规谓词和弱类型校验）及简单二进制 collation；恒假条件会生成不匹配任何文档的过滤器，避免 `WHERE FALSE` 被误当成无条件删除。
 
 ### 达梦 catalog
 

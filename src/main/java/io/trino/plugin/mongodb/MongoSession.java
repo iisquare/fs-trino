@@ -37,6 +37,7 @@ import com.mongodb.client.MongoCursor;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.MongoIterable;
 import com.mongodb.client.model.Collation;
+import com.mongodb.client.model.DeleteOptions;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.IndexOptions;
 import com.mongodb.client.model.Updates;
@@ -54,6 +55,7 @@ import io.trino.spi.connector.TableNotFoundException;
 import io.trino.spi.predicate.Domain;
 import io.trino.spi.predicate.Range;
 import io.trino.spi.predicate.TupleDomain;
+import io.trino.spi.predicate.ValueSet;
 import io.trino.spi.type.ArrayType;
 import io.trino.spi.type.CharType;
 import io.trino.spi.type.DecimalType;
@@ -510,6 +512,11 @@ public class MongoSession
         return getClient().getDatabase(remoteTableName.databaseName()).getCollection(remoteTableName.collectionName());
     }
 
+    String getImplicitRowFieldPrefix()
+    {
+        return implicitPrefix;
+    }
+
     public List<MongoIndex> getIndexes(String schemaName, String tableName)
     {
         if (isView(schemaName, tableName)) {
@@ -519,12 +526,18 @@ public class MongoSession
         return MongoIndex.parse(collection.listIndexes());
     }
 
-    public long deleteDocuments(RemoteTableName remoteTableName, TupleDomain<ColumnHandle> constraint)
+    public long deleteDocuments(MongoTableHandle tableHandle)
     {
-        Document filter = buildQuery(constraint);
+        return deleteDocuments(tableHandle.remoteTableName(), buildFilter(tableHandle));
+    }
+
+    private long deleteDocuments(RemoteTableName remoteTableName, Document filter)
+    {
         log.debug("Delete documents: collection: %s, filter: %s", remoteTableName, filter);
 
-        DeleteResult result = getCollection(remoteTableName).deleteMany(filter);
+        DeleteResult result = getCollection(remoteTableName).deleteMany(
+                filter,
+                new DeleteOptions().collation(SIMPLE_COLLATION));
         return result.getDeletedCount();
     }
 
@@ -698,6 +711,9 @@ public class MongoSession
         // Use $and operator because Document.putAll method overwrites existing entries where the key already exists
         ImmutableList.Builder<Document> filter = ImmutableList.builder();
         table.filter().ifPresent(json -> filter.add(parseFilter(json)));
+        for (MongoLikePredicate likePredicate : table.likePredicates()) {
+            filter.add(likePredicate.toMongoFilter());
+        }
         filter.add(buildQuery(table.constraint()));
         return andPredicate(filter.build());
     }
@@ -705,6 +721,10 @@ public class MongoSession
     @VisibleForTesting
     static Document buildQuery(TupleDomain<ColumnHandle> tupleDomain)
     {
+        if (tupleDomain.isNone()) {
+            return new Document("$expr", false);
+        }
+
         ImmutableList.Builder<Document> queryBuilder = ImmutableList.builder();
         if (tupleDomain.getDomains().isPresent()) {
             for (Entry<ColumnHandle, Domain> entry : tupleDomain.getDomains().get().entrySet()) {
@@ -722,16 +742,41 @@ public class MongoSession
     {
         String name = column.getQualifiedName();
         Type type = column.type();
-        if (domain.getValues().isNone() && domain.isNullAllowed()) {
-            return Optional.of(documentOf(name, isNullPredicate()));
+        if (domain.getValues().isNone()) {
+            return domain.isNullAllowed()
+                    ? Optional.of(decodedNullPredicate(name, type))
+                    : Optional.empty();
         }
-        if (domain.getValues().isAll() && !domain.isNullAllowed()) {
-            return Optional.of(documentOf(name, isNotNullPredicate()));
+        if (domain.getValues().isAll()) {
+            return domain.isNullAllowed()
+                    ? Optional.empty()
+                    : Optional.of(andPredicate(List.of(
+                            documentOf(name, documentOf(NOT_EQ_OP, null)),
+                            compatibleValuePredicate(name, type))));
         }
 
+        Optional<Document> valuesPredicate = buildDomainValuesPredicate(name, type, domain.getValues());
+        if (valuesPredicate.isEmpty()) {
+            return Optional.empty();
+        }
+
+        Document compatiblePredicate = compatibleValuePredicate(name, type);
+        Document nonNullMatch = andPredicate(List.of(valuesPredicate.get(), compatiblePredicate));
+        if (!domain.isNullAllowed()) {
+            return Optional.of(nonNullMatch);
+        }
+
+        // The reader decodes null, missing, mismatched BSON types and values outside
+        // the declared type's domain as SQL NULL. A nullable Domain therefore also
+        // matches every value that the normalized expression maps to NULL.
+        return Optional.of(orPredicate(List.of(decodedNullPredicate(name, type), nonNullMatch)));
+    }
+
+    private static Optional<Document> buildDomainValuesPredicate(String name, Type type, ValueSet values)
+    {
         List<Object> singleValues = new ArrayList<>();
         List<Document> disjuncts = new ArrayList<>();
-        for (Range range : domain.getValues().getRanges().getOrderedRanges()) {
+        for (Range range : values.getRanges().getOrderedRanges()) {
             if (range.isSingleValue()) {
                 Optional<Object> translated = translateValue(range.getSingleValue(), type);
                 if (translated.isEmpty()) {
@@ -769,13 +814,27 @@ public class MongoSession
             disjuncts.add(documentOf(IN_OP, singleValues));
         }
 
-        if (domain.isNullAllowed()) {
-            disjuncts.add(isNullPredicate());
-        }
-
         return Optional.of(orPredicate(disjuncts.stream()
                 .map(disjunct -> new Document(name, disjunct))
                 .collect(toImmutableList())));
+    }
+
+    private static Document compatibleValuePredicate(String name, Type type)
+    {
+        return new Document(
+                "$expr",
+                new Document(
+                        "$ne",
+                        Arrays.asList(MongoValueNormalizer.normalizedValue(name, type), null)));
+    }
+
+    private static Document decodedNullPredicate(String name, Type type)
+    {
+        return new Document(
+                "$expr",
+                new Document(
+                        "$eq",
+                        Arrays.asList(MongoValueNormalizer.normalizedValue(name, type), null)));
     }
 
     private static Optional<Object> translateValue(Object trinoNativeValue, Type type)
@@ -880,16 +939,6 @@ public class MongoSession
             return values.get(0);
         }
         return new Document(AND_OP, values);
-    }
-
-    private static Document isNullPredicate()
-    {
-        return documentOf(EQ_OP, null);
-    }
-
-    private static Document isNotNullPredicate()
-    {
-        return documentOf(NOT_EQ_OP, null);
     }
 
     // Internal Schema management

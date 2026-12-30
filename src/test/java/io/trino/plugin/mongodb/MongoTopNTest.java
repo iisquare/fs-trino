@@ -240,6 +240,38 @@ class MongoTopNTest
     }
 
     @Test
+    void testApplyPreservesLikePredicates()
+    {
+        MongoColumnHandle age = new MongoColumnHandle(
+                "age",
+                List.of(),
+                INTEGER,
+                false,
+                false,
+                Optional.empty());
+        MongoLikePredicate like = new MongoLikePredicate("name", "\\A[A-Z][\\s\\S]*\\z");
+        MongoTableHandle table = new MongoTableHandle(
+                new SchemaTableName("db", "people"),
+                new RemoteTableName("db", "people"),
+                Optional.empty(),
+                TupleDomain.all(),
+                Set.of(),
+                OptionalInt.empty(),
+                List.of(),
+                Optional.empty(),
+                List.of(like));
+
+        MongoTableHandle top = MongoTopN.apply(
+                        table,
+                        10,
+                        List.of(new SortItem("age", SortOrder.ASC_NULLS_LAST)),
+                        Map.of("age", age))
+                .orElseThrow();
+
+        assertEquals(List.of(like), top.likePredicates());
+    }
+
+    @Test
     void testApplyFallsBackForUnsupportedTypeAndInnerLimit()
     {
         MongoColumnHandle doubleColumn = new MongoColumnHandle(

@@ -21,6 +21,7 @@ import com.google.common.io.Closer;
 import com.mongodb.client.MongoCollection;
 import io.airlift.log.Logger;
 import io.airlift.slice.Slice;
+import io.trino.plugin.base.expression.ConnectorExpressions;
 import io.trino.plugin.base.projection.ApplyProjectionUtil;
 import io.trino.plugin.base.projection.ApplyProjectionUtil.ProjectedColumnRepresentation;
 import io.trino.plugin.mongodb.MongoIndex.MongodbIndexKey;
@@ -77,6 +78,7 @@ import io.trino.spi.type.VarcharType;
 import org.bson.Document;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -576,7 +578,7 @@ public class MongoMetadata
     public OptionalLong executeDelete(ConnectorSession session, ConnectorTableHandle handle)
     {
         MongoTableHandle table = (MongoTableHandle) handle;
-        return OptionalLong.of(mongoSession.deleteDocuments(table.remoteTableName(), table.constraint()));
+        return OptionalLong.of(mongoSession.deleteDocuments(table));
     }
 
     @Override
@@ -638,7 +640,8 @@ public class MongoMetadata
                         handle.projectedColumns(),
                         OptionalInt.of(toIntExact(limit)),
                         handle.sortItems(),
-                        handle.aggregation()),
+                        handle.aggregation(),
+                        handle.likePredicates()),
                 true,
                 false));
     }
@@ -771,7 +774,8 @@ public class MongoMetadata
                 resultColumns.build(),
                 OptionalInt.empty(),
                 ImmutableList.of(),
-                Optional.of(aggregation));
+                Optional.of(aggregation),
+                handle.likePredicates());
         return Optional.of(new AggregationApplicationResult<>(
                 newHandle,
                 projections.build(),
@@ -813,6 +817,7 @@ public class MongoMetadata
 
         TupleDomain<ColumnHandle> oldDomain = handle.constraint();
         TupleDomain<ColumnHandle> newDomain = oldDomain.intersect(constraint.getSummary());
+        ConnectorExpression oldExpression = constraint.getExpression();
         TupleDomain<ColumnHandle> remainingFilter;
         if (newDomain.isNone()) {
             remainingFilter = TupleDomain.all();
@@ -839,7 +844,27 @@ public class MongoMetadata
             remainingFilter = TupleDomain.withColumnDomains(unsupported);
         }
 
-        if (oldDomain.equals(newDomain)) {
+        List<MongoLikePredicate> newLikePredicates = new ArrayList<>(handle.likePredicates());
+        List<ConnectorExpression> remainingExpressions = new ArrayList<>();
+        for (ConnectorExpression expression : ConnectorExpressions.extractConjuncts(oldExpression)) {
+            Optional<MongoLikePredicate> likePredicate = MongoLikePushdown.translate(
+                    expression,
+                    constraint.getAssignments(),
+                    mongoSession.getImplicitRowFieldPrefix());
+            if (likePredicate.isPresent()) {
+                if (!newLikePredicates.contains(likePredicate.get())) {
+                    newLikePredicates.add(likePredicate.get());
+                }
+            }
+            else {
+                remainingExpressions.add(expression);
+            }
+        }
+        ConnectorExpression newExpression = ConnectorExpressions.and(remainingExpressions);
+
+        if (oldDomain.equals(newDomain)
+                && handle.likePredicates().equals(newLikePredicates)
+                && oldExpression.equals(newExpression)) {
             return Optional.empty();
         }
 
@@ -851,9 +876,10 @@ public class MongoMetadata
                 handle.projectedColumns(),
                 handle.limit(),
                 handle.sortItems(),
-                handle.aggregation());
+                handle.aggregation(),
+                newLikePredicates);
 
-        return Optional.of(new ConstraintApplicationResult<>(handle, remainingFilter, constraint.getExpression(), false));
+        return Optional.of(new ConstraintApplicationResult<>(handle, remainingFilter, newExpression, false));
     }
 
     @Override

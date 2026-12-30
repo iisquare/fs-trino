@@ -40,7 +40,9 @@ public record MongoTableHandle(
         // PATCH(fs-trino): ORDER BY ... LIMIT TopN pushdown
         List<MongoSortItem> sortItems,
         // PATCH(fs-trino): global aggregate pushdown
-        Optional<MongoAggregation> aggregation)
+        Optional<MongoAggregation> aggregation,
+        // PATCH(fs-trino): SQL LIKE pushdown
+        List<MongoLikePredicate> likePredicates)
         implements ConnectorTableHandle
 {
     public MongoTableHandle(SchemaTableName schemaTableName, RemoteTableName remoteTableName, Optional<String> filter)
@@ -53,7 +55,8 @@ public record MongoTableHandle(
                 ImmutableSet.of(),
                 OptionalInt.empty(),
                 ImmutableList.of(),
-                Optional.empty());
+                Optional.empty(),
+                ImmutableList.of());
     }
 
     public MongoTableHandle(
@@ -73,7 +76,30 @@ public record MongoTableHandle(
                 projectedColumns,
                 limit,
                 sortItems,
-                Optional.empty());
+                Optional.empty(),
+                ImmutableList.of());
+    }
+
+    public MongoTableHandle(
+            SchemaTableName schemaTableName,
+            RemoteTableName remoteTableName,
+            Optional<String> filter,
+            TupleDomain<ColumnHandle> constraint,
+            Set<MongoColumnHandle> projectedColumns,
+            OptionalInt limit,
+            List<MongoSortItem> sortItems,
+            Optional<MongoAggregation> aggregation)
+    {
+        this(
+                schemaTableName,
+                remoteTableName,
+                filter,
+                constraint,
+                projectedColumns,
+                limit,
+                sortItems,
+                aggregation,
+                ImmutableList.of());
     }
 
     public MongoTableHandle
@@ -86,6 +112,7 @@ public record MongoTableHandle(
         requireNonNull(limit, "limit is null");
         sortItems = ImmutableList.copyOf(requireNonNull(sortItems, "sortItems is null"));
         requireNonNull(aggregation, "aggregation is null");
+        likePredicates = ImmutableList.copyOf(requireNonNull(likePredicates, "likePredicates is null"));
         checkArgument(sortItems.isEmpty() || limit.isPresent(), "sortItems require a limit");
         checkArgument(
                 aggregation.isEmpty() || (limit.isEmpty() && sortItems.isEmpty()),
@@ -115,6 +142,9 @@ public record MongoTableHandle(
             builder.append(" orderBy=").append(sortItems);
         }
         aggregation.ifPresent(value -> builder.append(" aggregation=").append(value));
+        if (!likePredicates.isEmpty()) {
+            builder.append(" like=").append(likePredicates);
+        }
         return builder.toString();
     }
 
@@ -148,7 +178,8 @@ public record MongoTableHandle(
                 projectedColumns,
                 limit,
                 sortItems,
-                aggregation);
+                aggregation,
+                likePredicates);
     }
 
     public MongoTableHandle withConstraint(TupleDomain<ColumnHandle> constraint)
@@ -162,7 +193,8 @@ public record MongoTableHandle(
                 projectedColumns,
                 limit,
                 sortItems,
-                aggregation);
+                aggregation,
+                likePredicates);
     }
 
     public MongoTableHandle withAggregation(MongoAggregation aggregation)
@@ -175,6 +207,7 @@ public record MongoTableHandle(
                 projectedColumns,
                 OptionalInt.empty(),
                 ImmutableList.of(),
-                Optional.of(requireNonNull(aggregation, "aggregation is null")));
+                Optional.of(requireNonNull(aggregation, "aggregation is null")),
+                likePredicates);
     }
 }

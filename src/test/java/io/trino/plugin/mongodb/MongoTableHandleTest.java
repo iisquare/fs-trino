@@ -24,6 +24,7 @@ import java.util.Set;
 
 import static io.trino.spi.type.BigintType.BIGINT;
 import static io.trino.spi.type.IntegerType.INTEGER;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -60,6 +61,29 @@ class MongoTableHandleTest
                 new MongoAggregateColumn("count", MongoAggregateColumn.Kind.COUNT_ALL, Optional.empty(), BIGINT)));
         MongoTableHandle aggregated = handle(OptionalInt.empty(), List.of(), Optional.of(aggregation));
         assertTrue(aggregated.hasPostScanOperation());
+    }
+
+    @Test
+    void testLikePredicatesSurviveHandleTransforms()
+    {
+        MongoLikePredicate like = new MongoLikePredicate("value", "\\Aabc[\\s\\S]*\\z");
+        MongoTableHandle handle = new MongoTableHandle(
+                new SchemaTableName("db", "table"),
+                new RemoteTableName("db", "table"),
+                Optional.empty(),
+                TupleDomain.all(),
+                Set.of(VALUE),
+                OptionalInt.empty(),
+                List.of(),
+                Optional.empty(),
+                List.of(like));
+
+        assertEquals(List.of(like), handle.withProjectedColumns(Set.of()).likePredicates());
+        assertEquals(List.of(like), handle.withConstraint(TupleDomain.all()).likePredicates());
+
+        MongoAggregation aggregation = new MongoAggregation(List.of(
+                new MongoAggregateColumn("count", MongoAggregateColumn.Kind.COUNT_ALL, Optional.empty(), BIGINT)));
+        assertEquals(List.of(like), handle.withAggregation(aggregation).likePredicates());
     }
 
     private static MongoTableHandle handle(
